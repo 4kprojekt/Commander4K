@@ -110,7 +110,7 @@ public sealed class SshMonitor(RemoteTransferVfsPlugin remote, AuditLog audit) :
             return Card(CardStatus.None, Loc.T("Nie połączono."), [], [new(Loc.T("Połącz"), PreviewActionTargets.PluginPrefix + ConnectAction), .. actions[..2]]);
         }
 
-        var login = Login(optionsJson, user, keyFile, endpoint, resolvePath) ?? remote.LoginFor(sftpPath);
+        var login = MergeLogin(Login(optionsJson, user, keyFile, endpoint, resolvePath), remote.LoginFor(sftpPath));
         if (login is null)
         {
             return Card(CardStatus.Error, Loc.T("Wymaga logowania."), [], actions);
@@ -259,14 +259,32 @@ public sealed class SshMonitor(RemoteTransferVfsPlugin remote, AuditLog audit) :
 
         if (keyFile is not null && resolvePath is not null)
         {
-            keyFile = resolvePath(keyFile);
+            keyFile = RemoteLogin.ExpandKeyPath(resolvePath(keyFile));
         }
-        else if (keyFile is not null && keyFile.StartsWith('~'))
+        else if (keyFile is not null)
         {
-            keyFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), keyFile.TrimStart('~').TrimStart('/', '\\'));
+            keyFile = RemoteLogin.ExpandKeyPath(keyFile);
         }
 
         return new RemoteLogin(user ?? Environment.UserName, PrivateKeyFile: keyFile);
+    }
+
+    internal static RemoteLogin? MergeLogin(RemoteLogin? itemLogin, RemoteLogin? saved)
+    {
+        if (itemLogin is null)
+        {
+            return saved;
+        }
+
+        if (saved is null || !string.Equals(itemLogin.UserName, saved.UserName, StringComparison.Ordinal))
+        {
+            return itemLogin;
+        }
+
+        var key = itemLogin.PrivateKeyFile ?? saved.PrivateKeyFile;
+        var passphrase = itemLogin.Passphrase ?? (RemoteLogin.SameKeyPath(key, saved.PrivateKeyFile) ? saved.Passphrase : null);
+        var password = itemLogin.Password ?? (key is null ? saved.Password : null);
+        return new RemoteLogin(itemLogin.UserName, password, key, passphrase);
     }
 
     /// <param name="previous">This card's last result: CPU use is the difference from the counters read for it.</param>

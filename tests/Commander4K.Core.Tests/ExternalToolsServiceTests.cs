@@ -59,7 +59,14 @@ public sealed class ExternalToolsServiceTests : IDisposable
         var older = new ExternalToolsService(new ExternalToolsConfig()); // Written before "vscode" existed.
         var custom = new ExternalToolsService(new ExternalToolsConfig { Tools = { [ExternalToolsService.VsCodeTool] = [new("my-editor", ["{dir}"])] } });
 
-        Assert.Contains(older.CandidatesFor(ExternalToolsService.VsCodeTool)!, c => c.Executable.EndsWith("Code.exe", StringComparison.OrdinalIgnoreCase));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(older.CandidatesFor(ExternalToolsService.VsCodeTool)!, c => c.Executable.EndsWith("Code.exe", StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            Assert.Contains(older.CandidatesFor(ExternalToolsService.VsCodeTool)!, c => c.Executable is "code" or "codium");
+        }
         Assert.Equal("my-editor", Assert.Single(custom.CandidatesFor(ExternalToolsService.VsCodeTool)!).Executable);
         Assert.Null(older.CandidatesFor("no-such-tool"));
     }

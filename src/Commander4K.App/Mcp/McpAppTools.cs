@@ -398,7 +398,7 @@ public static class McpAppTools
         }
 
         var path = call.Required("path");
-        var navigation = await Dispatcher.UIThread.InvokeAsync<Task>(() => window.McpNavigateAsync(window.McpPanel(which), path));
+        var (side, tab, navigation) = await Dispatcher.UIThread.InvokeAsync(() => window.McpNavigateAsync(which, path));
         try
         {
             // PanelTab.LoadAsync turns listing failures into the tab's Error; it never throws.
@@ -406,19 +406,23 @@ public static class McpAppTools
         }
         catch (TimeoutException)
         {
-            return new McpToolResult($"The {which} panel is at {path}; the listing is still loading after {LoadTimeout.TotalSeconds:0} s.");
+            return new McpToolResult($"The {side} panel is at {path}; the listing is still loading after {LoadTimeout.TotalSeconds:0} s.");
         }
 
         return await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var tab = window.McpPanel(which).ActiveTab;
             if (tab.Error is { } failure)
             {
-                return McpToolResult.Error($"Could not open {tab.Path} in the {which} panel: {failure}");
+                return McpToolResult.Error($"Could not open {path} in the {side} panel: {failure}");
+            }
+
+            if (tab.Path != path)
+            {
+                return McpToolResult.Error($"Navigation to {path} in the {side} panel was superseded.");
             }
 
             var entries = tab.Entries.Count(e => e.Kind != VfsEntryKind.ParentLink);
-            return new McpToolResult($"The {which} panel shows {tab.Path} ({entries} entries{(tab.IsLoading ? ", still loading" : string.Empty)}).");
+            return new McpToolResult($"The {side} panel shows {tab.Path} ({entries} entries{(tab.IsLoading ? ", still loading" : string.Empty)}).");
         });
     }
 
@@ -457,8 +461,7 @@ public static class McpAppTools
                 return McpToolResult.Error(refusal);
             }
 
-            var (marked, missing, cursorFound) = window.McpSelect(panel, names, cursor);
-            var requested = names.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            var (marked, requested, missing, cursorFound) = window.McpSelect(panel, names, cursor);
             var text = new StringBuilder($"Marked {marked} of {requested} entries in {path}.");
             if (missing.Count > 0)
             {

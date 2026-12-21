@@ -132,14 +132,15 @@ public sealed class PluginManagerPanel(AppHost app) : IPanelPlugin
             rows.Add(new PanelRow("catalog", null, [Loc.T("Katalog oficjalnych wtyczek"), "", "", app.Settings.PluginCatalogUrl], RowSeverity.Highlight, ExpandedByDefault: true));
             foreach (var entry in app.PluginCatalog.Plugins)
             {
-                var installed = app.DiscoveredPlugins.FirstOrDefault(p => string.Equals(p.Manifest?.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
-                var status = installed is null
-                    ? Loc.T("do pobrania (Ctrl+I) · {0}", entry.LocalizedDescription)
-                    : installed.Manifest!.Version != entry.Version
-                        ? Loc.T("zainstalowana {0} — dostępna {1} (Ctrl+I aktualizuje)", installed.Manifest.Version, entry.Version)
-                        : Loc.T("zainstalowana · {0}", entry.LocalizedDescription);
-                rows.Add(new PanelRow("catalog:" + entry.Id, "catalog", [entry.Name, entry.Version, entry.Runtime, status],
-                    installed is null ? RowSeverity.Muted : installed.Manifest!.Version != entry.Version ? RowSeverity.Warning : RowSeverity.Normal));
+                var (state, installed) = PluginCatalogService.Compare(entry.Id, entry.Version, app.DiscoveredPlugins);
+                var (status, severity) = state switch
+                {
+                    CatalogPluginState.NotInstalled => (Loc.T("do pobrania (Ctrl+I) · {0}", entry.LocalizedDescription), RowSeverity.Muted),
+                    CatalogPluginState.Update => (Loc.T("zainstalowana {0} — dostępna {1} (Ctrl+I aktualizuje)", installed!.Manifest!.Version, entry.Version), RowSeverity.Warning),
+                    CatalogPluginState.InstalledIsNewer => (Loc.T("zainstalowana {0} — nowsza niż w katalogu ({1})", installed!.Manifest!.Version, entry.Version), RowSeverity.Normal),
+                    _ => (Loc.T("zainstalowana · {0}", entry.LocalizedDescription), RowSeverity.Normal),
+                };
+                rows.Add(new PanelRow("catalog:" + entry.Id, "catalog", [entry.Name, entry.Version, entry.Runtime, status], severity));
             }
 
             rows.Add(new PanelRow("builtin", null, [Loc.T("Wtyczki wbudowane"), "", "", Loc.T("w procesie aplikacji")], RowSeverity.Highlight));

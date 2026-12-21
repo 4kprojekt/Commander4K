@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
 namespace Commander4K.Plugins.BuiltIn.Interop;
 
@@ -59,9 +61,14 @@ internal static unsafe partial class ProcessNative
     [LibraryImport("user32.dll")]
     private static partial uint GetGuiResources(nint process, uint flags);
 
-    /// <summary>PID → parent PID for every running process, from one Toolhelp snapshot.</summary>
+    /// <summary>PID → parent PID for every running process, from one Toolhelp snapshot (Windows) or /proc (Linux).</summary>
     public static Dictionary<int, int> GetParentProcessIds()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return GetLinuxParentProcessIds();
+        }
+
         var parents = new Dictionary<int, int>();
         var snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
         if (snapshot == InvalidHandle)
@@ -94,6 +101,11 @@ internal static unsafe partial class ProcessNative
     /// <summary>Full path of the process image; works for most processes without administrator rights.</summary>
     public static string? GetImagePath(int processId)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return GetLinuxImagePath(processId);
+        }
+
         var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
         if (handle == 0)
         {
@@ -115,6 +127,11 @@ internal static unsafe partial class ProcessNative
     /// <summary>GDI and USER object counts (window-system resources).</summary>
     public static (uint Gdi, uint User)? GetGuiObjects(int processId)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
         var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
         if (handle == 0)
         {
@@ -128,6 +145,77 @@ internal static unsafe partial class ProcessNative
         finally
         {
             CloseHandle(handle);
+        }
+    }
+
+    private static Dictionary<int, int> GetLinuxParentProcessIds()
+    {
+        var parents = new Dictionary<int, int>();
+        if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc"))
+        {
+            return parents;
+        }
+
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var pid))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var stat = File.ReadAllText(Path.Combine(dir, "stat"));
+                    var closeParen = stat.LastIndexOf(')');
+                    if (closeParen < 0 || closeParen + 2 >= stat.Length)
+                    {
+                        continue;
+                    }
+
+                    // Format after ') ': state ppid ...
+                    var after = stat.AsSpan(closeParen + 2);
+                    var firstSpace = after.IndexOf(' ');
+                    if (firstSpace < 0)
+                    {
+                        continue;
+                    }
+
+                    var rest = after[(firstSpace + 1)..].TrimStart();
+                    var nextSpace = rest.IndexOf(' ');
+                    var ppidSpan = nextSpace < 0 ? rest : rest[..nextSpace];
+                    if (int.TryParse(ppidSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var ppid))
+                    {
+                        parents[pid] = ppid;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return parents;
+    }
+
+    private static string? GetLinuxImagePath(int processId)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return null;
+        }
+
+        try
+        {
+            return File.ResolveLinkTarget($"/proc/{processId}/exe", returnFinalTarget: true)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 }

@@ -15,11 +15,14 @@ public sealed class SystemPluginTests : IDisposable
     [Fact]
     public async Task PowerShell_literals_cannot_inject_code()
     {
+        var shell = PowerShellCatalogPlugin.FindShell();
+        Assert.SkipUnless(OperatingSystem.IsWindows() || Commander4K.Core.Tools.ExternalToolsService.ResolveExecutable(shell) is not null, "PowerShell (pwsh) is not installed");
+
         var hostile = "x'; Remove-Item C:\\ -Recurse; '";
         var quoted = PowerShellCatalogPlugin.Quote(hostile);
 
         var output = PowerShellCatalogPlugin.FormatResult(await Commander4K.Core.Execution.ProcessRunner.RunAsync(
-            PowerShellCatalogPlugin.BuildRequest(PowerShellCatalogPlugin.FindShell(), $"Write-Output {quoted}; 'zażółć'", null), TestToken));
+            PowerShellCatalogPlugin.BuildRequest(shell, $"Write-Output {quoted}; 'zażółć'", null), TestToken));
 
         Assert.Contains(hostile, output, StringComparison.Ordinal);
         Assert.Contains("zażółć", output, StringComparison.Ordinal);
@@ -44,6 +47,9 @@ public sealed class SystemPluginTests : IDisposable
     [Fact]
     public async Task Script_files_are_commands_and_get_the_selected_files_as_arguments()
     {
+        var shell = PowerShellCatalogPlugin.FindShell();
+        Assert.SkipUnless(OperatingSystem.IsWindows() || Commander4K.Core.Tools.ExternalToolsService.ResolveExecutable(shell) is not null, "PowerShell (pwsh) is not installed");
+
         var plugin = new PowerShellCatalogPlugin(Path.Combine(_directory, "powershell.json"));
         await plugin.ReloadAsync(TestToken);
 
@@ -57,7 +63,7 @@ public sealed class SystemPluginTests : IDisposable
 
         var line = PowerShellCatalogPlugin.ScriptCommandLine(script, [@"C:\a b\x.txt", @"C:\it's; calc.exe"]);
         var result = await Commander4K.Core.Execution.ProcessRunner.RunAsync(
-            PowerShellCatalogPlugin.BuildRequest(PowerShellCatalogPlugin.FindShell(), line, null), TestToken);
+            PowerShellCatalogPlugin.BuildRequest(shell, line, null), TestToken);
 
         Assert.Equal(@"2|C:\a b\x.txt|C:\it's; calc.exe", result.Output.Trim());
     }

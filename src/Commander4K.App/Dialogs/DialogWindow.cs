@@ -254,7 +254,7 @@ public sealed class LinkOpenDialog : DialogWindow<LinkOpenTarget?>
             Label(folder ? Loc.T("Gdzie otworzyć ten folder?") : Loc.T("Gdzie otworzyć ten adres?")),
             Label(url),
             ButtonRow(
-                (folder ? Loc.T("Eksplorator Windows") : Loc.T("Przeglądarka systemowa"), () => Complete(LinkOpenTarget.SystemBrowser), false),
+                (folder ? (OperatingSystem.IsWindows() ? Loc.T("Eksplorator Windows") : Loc.T("Menedżer plików")) : Loc.T("Przeglądarka systemowa"), () => Complete(LinkOpenTarget.SystemBrowser), false),
                 (Loc.T("Aktywny panel"), () => Complete(LinkOpenTarget.ActivePanel), true),
                 (Loc.T("Anuluj"), () => Complete(null), false)));
     }
@@ -276,7 +276,8 @@ public static class FolderOpener
         switch (await new LinkOpenDialog(brushes, path, folder: true).ShowAsync(owner))
         {
             case LinkOpenTarget.SystemBrowser when Directory.Exists(path):
-                using (Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { path }, UseShellExecute = false }))
+                var opener = OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "open" : "xdg-open";
+                using (Process.Start(new ProcessStartInfo(opener) { ArgumentList = { path }, UseShellExecute = false }))
                 {
                 }
 
@@ -362,7 +363,7 @@ public sealed class LoginDialog : DialogWindow<LoginResult?>
     /// <param name="allowKey">SSH: offer a private key file instead of a password.</param>
     /// <param name="lockUser">The user name is fixed (mail accounts); only the password is asked.</param>
     /// <param name="error">Why the dialog is shown again (a refused password), as an error notice above the fields.</param>
-    public LoginDialog(SkinBrushes brushes, string realm, string? userName = null, bool allowKey = false, bool lockUser = false, string? error = null)
+    public LoginDialog(SkinBrushes brushes, string realm, string? userName = null, bool allowKey = false, bool lockUser = false, string? error = null, string? keyFile = null)
         : base(Loc.T("Logowanie"), brushes)
     {
         _user = new TextBox().Text(userName ?? string.Empty).PlaceholderText(Loc.T("użytkownik (np. DOMENA\\jan)"));
@@ -376,12 +377,16 @@ public sealed class LoginDialog : DialogWindow<LoginResult?>
 
         if (allowKey)
         {
-            _keyFile = new TextBox().IsEnabled(false).Text(Plugins.BuiltIn.Remote.RemoteLogin.DefaultKeyFiles().FirstOrDefault() ?? string.Empty)
-                .PlaceholderText(@"C:\Users\…\.ssh\id_ed25519");
-            _useKey = new CheckBox().Content(Loc.T("Zaloguj kluczem prywatnym (hasło powyżej = hasło klucza)"));
+            var initialKey = Plugins.BuiltIn.Remote.RemoteLogin.ExpandKeyPath(keyFile)
+                ?? Plugins.BuiltIn.Remote.RemoteLogin.DefaultKeyFiles().FirstOrDefault()
+                ?? string.Empty;
+            var hasExplicitKey = !string.IsNullOrWhiteSpace(keyFile);
+            _keyFile = new TextBox().IsEnabled(hasExplicitKey).Text(initialKey)
+                .PlaceholderText(OperatingSystem.IsWindows() ? @"C:\Users\…\.ssh\id_ed25519" : "~/.ssh/id_ed25519");
+            _useKey = new CheckBox().IsChecked(hasExplicitKey).Content(Loc.T("Zaloguj kluczem prywatnym (hasło powyżej = hasło klucza)"));
             _useKey.IsCheckedChanged += (_, _) => _keyFile.IsEnabled = _useKey.IsChecked == true;
-            var browse = new Button().Col(1).Content(Loc.T("Wybierz…")).Margin(6, 0, 0, 0).IsEnabled(false);
-            browse.Click += async (_, _) => _keyFile.Text = await SshKeyPicker.PickAsync(this) ?? _keyFile.Text;
+            var browse = new Button().Col(1).Content(Loc.T("Wybierz…")).Margin(6, 0, 0, 0).IsEnabled(hasExplicitKey);
+            browse.Click += async (_, _) => _keyFile.Text = await SshKeyPicker.PickAsync(this, _keyFile.Text) ?? _keyFile.Text;
             _useKey.IsCheckedChanged += (_, _) => browse.IsEnabled = _useKey.IsChecked == true;
             body.Add(_useKey.Margin(0, 8, 0, 0));
             body.Add(new Grid().Cols("*,Auto").Margin(0, 4, 0, 0).Children(_keyFile, browse));
@@ -397,7 +402,7 @@ public sealed class LoginDialog : DialogWindow<LoginResult?>
     {
         if (!string.IsNullOrWhiteSpace(_user.Text))
         {
-            var key = _useKey?.IsChecked == true && !string.IsNullOrWhiteSpace(_keyFile?.Text) ? _keyFile!.Text!.Trim() : null;
+            var key = _useKey?.IsChecked == true ? Plugins.BuiltIn.Remote.RemoteLogin.ExpandKeyPath(_keyFile?.Text) : null;
             Complete(new LoginResult(_user.Text.Trim(), _password.Text ?? string.Empty, key));
         }
     }
@@ -406,10 +411,13 @@ public sealed class LoginDialog : DialogWindow<LoginResult?>
 /// <summary>The system file picker for an SSH private key, starting in <c>~/.ssh</c>.</summary>
 internal static class SshKeyPicker
 {
-    public static async Task<string?> PickAsync(Window owner)
+    public static async Task<string?> PickAsync(Window owner, string? currentPath = null)
     {
+        var expanded = Plugins.BuiltIn.Remote.RemoteLogin.ExpandKeyPath(currentPath);
+        var currentDir = expanded is not null ? Path.GetDirectoryName(expanded) : null;
         var sshFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-        var start = Directory.Exists(sshFolder) ? await owner.StorageProvider.TryGetFolderFromPathAsync(sshFolder) : null;
+        var initialDir = currentDir is not null && Directory.Exists(currentDir) ? currentDir : sshFolder;
+        var start = Directory.Exists(initialDir) ? await owner.StorageProvider.TryGetFolderFromPathAsync(initialDir) : null;
         var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.T("Klucz prywatny SSH"),

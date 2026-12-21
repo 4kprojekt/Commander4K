@@ -145,13 +145,14 @@ internal static class DesktopShell
         }
     }
 
-    /// <summary>Creates the folder if needed and opens it in Explorer, off the UI thread (both touch the disk or start a process).</summary>
+    /// <summary>Creates the folder if needed and opens it in the system file manager, off the UI thread (both touch the disk or start a process).</summary>
     internal static void OpenFolder(string path) => _ = Task.Run(() =>
     {
         try
         {
             Directory.CreateDirectory(path);
-            using var _ = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { path }, UseShellExecute = false });
+            var opener = OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "open" : "xdg-open";
+            using var _ = Process.Start(new ProcessStartInfo(opener) { ArgumentList = { path }, UseShellExecute = false });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {

@@ -74,10 +74,14 @@ public sealed class ReadGrantTests : IDisposable
         await AssertDeniedAsync("relative.txt");
         await AssertDeniedAsync("sftp://host/" + P("a.txt"));
 
-        // Separators and case do not matter for local paths.
-        await AssertReadableAsync(P("X", "sub", "c.txt").Replace('\\', '/').ToUpperInvariant());
+        // Separators never matter; case does not matter on Windows local paths.
+        await AssertReadableAsync(P("X", "sub", "c.txt").Replace('\\', '/'));
         await AssertReadableAsync(P("X", "sub", "..", "sub", "c.txt"));
-        await AssertReadableAsync(P("a.txt").ToUpperInvariant());
+        if (OperatingSystem.IsWindows())
+        {
+            await AssertReadableAsync(P("X", "sub", "c.txt").Replace('\\', '/').ToUpperInvariant());
+            await AssertReadableAsync(P("a.txt").ToUpperInvariant());
+        }
     }
 
     [Fact]

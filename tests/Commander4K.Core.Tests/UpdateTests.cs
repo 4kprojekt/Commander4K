@@ -117,19 +117,26 @@ public sealed class UpdateTests : IDisposable
     [Fact]
     public void Install_kind_and_zip_extraction()
     {
-        var exe = Path.Combine(_directory, "Commander4K.exe");
+        var exeName = OperatingSystem.IsWindows() ? "Commander4K.exe" : "Commander4K";
+        var dotnetName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        var exe = Path.Combine(_directory, exeName);
         File.WriteAllText(exe, "x");
         Assert.Equal(InstallKind.Portable, UpdateService.DetectInstallKind(exe));
-        File.WriteAllText(Path.Combine(_directory, UpdateService.MsiMarkerFileName), "msi");
-        Assert.Equal(InstallKind.Msi, UpdateService.DetectInstallKind(exe));
-        Assert.Equal(InstallKind.Development, UpdateService.DetectInstallKind(Path.Combine(_directory, "dotnet.exe")));
-        Assert.EndsWith(".msi", UpdateService.AssetNameFor(Architecture.Arm64, InstallKind.Msi), StringComparison.Ordinal);
-        Assert.Equal("Commander4K-win-x64.zip", UpdateService.AssetNameFor(Architecture.X64));
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(Path.Combine(_directory, UpdateService.MsiMarkerFileName), "msi");
+            Assert.Equal(InstallKind.Msi, UpdateService.DetectInstallKind(exe));
+            Assert.EndsWith(".msi", UpdateService.AssetNameFor(Architecture.Arm64, InstallKind.Msi), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(InstallKind.Development, UpdateService.DetectInstallKind(Path.Combine(_directory, dotnetName)));
+        var expectedRid = OperatingSystem.IsWindows() ? "win-x64" : OperatingSystem.IsMacOS() ? "osx-x64" : "linux-x64";
+        Assert.Equal($"Commander4K-{expectedRid}.zip", UpdateService.AssetNameFor(Architecture.X64));
 
         var zip = Path.Combine(_directory, "release.zip");
         using (var archive = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
         {
-            using var writer = new StreamWriter(archive.CreateEntry("Commander4K.exe").Open());
+            using var writer = new StreamWriter(archive.CreateEntry(exeName).Open());
             writer.Write("new build");
         }
 

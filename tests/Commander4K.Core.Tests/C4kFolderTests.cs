@@ -211,7 +211,7 @@ public sealed class C4kFolderTests
     {
         var ssh = C4kItem.Parse(@"C:\Work\Server", "vps.c4k", """{ "open": "sftp://kamil@beelink.lan/home/kamil", "keyFile": "~/.ssh/id_ed25519" }""");
         Assert.Equal(FolderActionKind.Open, ssh.Kind);
-        Assert.EndsWith(@".ssh\id_ed25519", ssh.Resolve(ssh.KeyFile!), StringComparison.Ordinal);
+        Assert.EndsWith(Path.Combine(".ssh", "id_ed25519"), ssh.Resolve(ssh.KeyFile!), StringComparison.Ordinal);
         Assert.Equal("sftp://kamil@beelink.lan/home/kamil", ssh.Resolve(ssh.Open!));
 
         var build = C4kItem.Parse(@"C:\Work\Server", "build.c4k", """{ "run": { "command": "build.ps1", "args": ["-Release"], "cwd": "src" }, "image": "../cover.png" }""");

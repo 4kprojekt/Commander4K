@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-14",
+  "updated": "2026-12-21",
   "baseUrl": "https://raw.githubusercontent.com/4kprojekt/Commander4K/main/",
   "plugins": [
     {
@@ -29,7 +29,7 @@
         },
         {
           "path": "main.ps1",
-          "sha256": "eb2e5a5d5f64e1dd11b50a32a88059f0dc8e8dd32fac97f5705bf2ad63a0ab7c"
+          "sha256": "36f6b265e42004867a00a6ff546c49fe45ecc0037e6317f5134ed87d69fd9dfa"
         },
         {
           "path": "plugin.json",
@@ -67,7 +67,7 @@
         },
         {
           "path": "main.ps1",
-          "sha256": "8aa74db6b9221359c319a447237dfc1f5d0423009a3b1f45226457ed4ba0b656"
+          "sha256": "507371efb1ab42ea0a348896c313a87c98391871f393bb5195cfcfc21d25d9fc"
         },
         {
           "path": "plugin.json",
@@ -357,7 +357,7 @@
         },
         {
           "path": "main.py",
-          "sha256": "a7bbd3dd093c96dc87dff0a31ec00c9db6432e08f35a119fb69e5e78eca103ab"
+          "sha256": "8a3e3942085fe199a40d7c63848a1442b6eba1e5d66674dcaf8bf71f2ca1b98f"
         },
         {
           "path": "plugin.json",
@@ -396,11 +396,11 @@
         },
         {
           "path": "compose.ps1",
-          "sha256": "95855505898dc7b21b6b01343a3416d89d2705a3842e067f581b8da677ed4a2b"
+          "sha256": "27252b430e17e113b74c94ff037e44884ea4363572e6e50a36c4757874634c6b"
         },
         {
           "path": "main.ps1",
-          "sha256": "46f5dce47a4f4656d7a554fc51f2c3b1fe6d10b6d6537f7e64a243e3e84efd6d"
+          "sha256": "9dac0e1d21008731e85bc09e46b387e13b9a93d7c293dbee6adfd03a4dea5c18"
         },
         {
           "path": "plugin.json",
@@ -408,7 +408,7 @@
         },
         {
           "path": "sync.ps1",
-          "sha256": "cd7c4213eab8adda64c42294a0e6a902308b5058ebe4af41dd07bc223b2e432d"
+          "sha256": "34b8e5f382ed07a2f789a3e5001ee47561a8e0c154b44835fcf140ac9e368828"
         }
       ],
       "previewExtensions": [

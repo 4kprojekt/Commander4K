@@ -19,4 +19,34 @@ public sealed record RemoteLogin(string UserName, string? Password = null, strin
 
     /// <summary>The user to sign in as when the path names none: <c>User</c> from <c>~/.ssh/config</c>, else the Windows user.</summary>
     public static string DefaultUser(string host) => SshConfig.For(host).User ?? Environment.UserName;
+
+    /// <summary>Expands a leading <c>~</c> to the user's home folder and normalizes directory separators; passes everything else through.</summary>
+    public static string? ExpandKeyPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var trimmed = path.Trim();
+        if (trimmed == "~")
+        {
+            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+
+        if (trimmed.StartsWith("~/", StringComparison.Ordinal) || trimmed.StartsWith(@"~\", StringComparison.Ordinal))
+        {
+            var rest = trimmed[2..].Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), rest);
+        }
+
+        return trimmed;
+    }
+
+    public static bool SameKeyPath(string? left, string? right)
+    {
+        var a = ExpandKeyPath(left);
+        var b = ExpandKeyPath(right);
+        return string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
 }

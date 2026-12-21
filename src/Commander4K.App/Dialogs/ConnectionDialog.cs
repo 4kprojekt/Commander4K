@@ -40,10 +40,16 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
     private readonly TextBlock _hostLabel;
     private readonly StackPanel _portRow;
 
+    private readonly TextBlock _typeLabel;
+    private readonly bool _isSaved;
+
     /// <param name="test">Tries the connection; returns an error message or <c>null</c> when it works.</param>
-    public ConnectionDialog(SkinBrushes brushes, Func<ConnectionDialogResult, Task<string?>> test, ConnectionSetting? initialSetting = null) : base(Loc.T("Dodaj połączenie sieciowe"), brushes, 620)
+    public ConnectionDialog(SkinBrushes brushes, Func<ConnectionDialogResult, Task<string?>> test, ConnectionSetting? initialSetting = null, bool isSaved = false, bool sftpOnly = false)
+        : base(sftpOnly ? Loc.T("Połączenie SSH") : isSaved ? Loc.T("Konfiguruj połączenie sieciowe") : Loc.T("Dodaj połączenie sieciowe"), brushes, 620)
     {
         _test = test;
+        _isSaved = isSaved;
+        _typeLabel = Ds.FieldLabel(Brushes, Loc.T("Rodzaj:"));
         _type = new ComboBox().HorizontalAlignment(HorizontalAlignment.Stretch)
             .ItemsSource(new[] { "SFTP / SSH", "FTP", Loc.T("Udział Windows (SMB)") });
         _type.SelectedIndex = Sftp;
@@ -55,9 +61,11 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
         _auth = new ComboBox().HorizontalAlignment(HorizontalAlignment.Stretch);
         _password = new TextBox().PasswordChar('•').PlaceholderText(Loc.T("hasło"));
         var defaultKey = Plugins.BuiltIn.Remote.RemoteLogin.DefaultKeyFiles().FirstOrDefault();
-        _keyFile = new TextBox().Text(defaultKey ?? string.Empty).PlaceholderText(@"C:\Users\…\.ssh\id_ed25519");
+        _keyFile = new TextBox().Text(defaultKey ?? string.Empty).PlaceholderText(OperatingSystem.IsWindows() ? @"C:\Users\…\.ssh\id_ed25519" : "~/.ssh/id_ed25519");
         _passphrase = new TextBox().PasswordChar('•').PlaceholderText(Loc.T("hasło klucza (jeśli jest)"));
-        _remember = new CheckBox().Content(Loc.T("Zapamiętaj hasło (zaszyfrowane dla tego konta Windows)")).IsChecked(true);
+        _remember = new CheckBox().Content(OperatingSystem.IsWindows()
+            ? Loc.T("Zapamiętaj hasło (zaszyfrowane dla tego konta Windows)")
+            : Loc.T("Zapamiętaj hasło (zaszyfrowane dla bieżącego użytkownika)")).IsChecked(true);
         _status = new TextBlock().TextWrapping(TextWrapping.Wrap).FontSize(12);
         _hostLabel = Ds.FieldLabel(Brushes, Loc.T("Serwer:"));
 
@@ -76,7 +84,7 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
         HeaderGlyphBrush = brushes.NetworkForeground;
         FooterLeading = Ds.Button(brushes, Loc.T("Testuj"), () => _ = TestAsync());
         SetBody(
-            Ds.FieldLabel(Brushes, Loc.T("Rodzaj:")), _type,
+            _typeLabel, _type,
             Ds.FieldLabel(Brushes, Loc.T("Nazwa na liście:")).Margin(0, 10, 0, 4), _name,
             _hostRow.Margin(0, 10, 0, 0),
             Ds.FieldLabel(Brushes, Loc.T("Użytkownik:")).Margin(0, 10, 0, 4), _user,
@@ -89,6 +97,12 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
             ButtonRow(
                 (Loc.T("Anuluj"), () => Complete(null), false),
                 (Loc.T("Zapisz i otwórz"), Accept, true)));
+        if (sftpOnly)
+        {
+            _typeLabel.IsVisible = false;
+            _type.IsVisible = false;
+        }
+
         UpdateFields(typeChanged: true);
         if (initialSetting is not null)
         {
@@ -116,11 +130,17 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
         if (setting.Auth == "password")
         {
             _auth.SelectedIndex = AuthPassword;
+            _password.Text = SecretProtector.Unprotect(setting.Secret) ?? string.Empty;
         }
-        else if (setting.Auth == "key")
+        else if (setting.Auth == "key" || !string.IsNullOrWhiteSpace(setting.KeyFile))
         {
             _auth.SelectedIndex = AuthKey;
             _keyFile.Text = setting.KeyFile ?? string.Empty;
+            _passphrase.Text = SecretProtector.Unprotect(setting.Secret) ?? string.Empty;
+        }
+        else if (_isSaved)
+        {
+            _auth.SelectedIndex = 2; // Explicitly saved without password or explicit key (uses ~/.ssh defaults).
         }
 
         UpdateFields(typeChanged: false);
@@ -135,7 +155,7 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
             {
                 Sftp => new[] { Loc.T("Hasło"), Loc.T("Klucz prywatny (SSH)"), Loc.T("Domyślne klucze z ~/.ssh, a w razie potrzeby zapytaj") },
                 Ftp => [Loc.T("Hasło"), Loc.T("Anonimowo")],
-                _ => [Loc.T("Hasło"), Loc.T("Bieżące konto Windows")],
+                _ => [Loc.T("Hasło"), OperatingSystem.IsWindows() ? Loc.T("Bieżące konto Windows") : Loc.T("Bieżące konto")],
             };
             _auth.ItemsSource = auth;
             _auth.SelectedIndex = type == Sftp && Plugins.BuiltIn.Remote.RemoteLogin.DefaultKeyFiles().Count > 0 ? AuthKey : AuthPassword;
@@ -152,7 +172,7 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
         _remember.IsVisible = method == AuthPassword || (type == Sftp && method == AuthKey);
     }
 
-    private async Task BrowseKeyAsync() => _keyFile.Text = await SshKeyPicker.PickAsync(this) ?? _keyFile.Text;
+    private async Task BrowseKeyAsync() => _keyFile.Text = await SshKeyPicker.PickAsync(this, _keyFile.Text) ?? _keyFile.Text;
 
     /// <summary>The connection as entered, or an error message for the status line.</summary>
     private (ConnectionDialogResult? Result, string? Error) Build()
@@ -191,7 +211,8 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
             AuthKey when type == Sftp => "key",
             _ => null, // Default keys from ~/.ssh: nothing to store.
         };
-        if (auth == "key" && string.IsNullOrWhiteSpace(_keyFile.Text))
+        var resolvedKey = auth == "key" ? Plugins.BuiltIn.Remote.RemoteLogin.ExpandKeyPath(_keyFile.Text) : null;
+        if (auth == "key" && string.IsNullOrWhiteSpace(resolvedKey))
         {
             return (null, Loc.T("Wskaż plik klucza prywatnego."));
         }
@@ -208,7 +229,7 @@ public sealed class ConnectionDialog : DialogWindow<ConnectionDialogResult?>
             Path = path,
             Auth = auth,
             UserName = string.IsNullOrEmpty(user) ? null : user,
-            KeyFile = auth == "key" ? _keyFile.Text!.Trim() : null,
+            KeyFile = resolvedKey,
             Secret = secret is not null && _remember.IsChecked == true ? SecretProtector.Protect(secret) : null,
         };
         return (new ConnectionDialogResult(setting, secret), null);

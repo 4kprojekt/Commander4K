@@ -109,7 +109,9 @@ public static class McpPluginTools
     {
         if (VfsPath.GetScheme(folder) != VfsPath.FileScheme || !Path.IsPathFullyQualified(folder))
         {
-            return "Only local folders are supported (a disk path such as C:\\plugins\\mine).";
+            return OperatingSystem.IsWindows()
+                ? "Only local folders are supported (a disk path such as C:\\plugins\\mine)."
+                : "Only local folders are supported (a disk path such as /home/user/plugins/mine).";
         }
 
         return Directory.Exists(folder) ? null : $"Folder not found: {folder}";

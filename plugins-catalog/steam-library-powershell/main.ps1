@@ -5,10 +5,10 @@
 # steam://rungameid/<appid>, which the user confirms once.
 #
 # options (in the .c4k file): steamPath — Steam's folder for covers when the library is elsewhere (default: next to
-# steamapps, then C:\Program Files (x86)\Steam); allLibraries — false shows only this folder's games; sort — name|size|updated.
+# steamapps, then the default Steam directory); allLibraries — false shows only this folder's games; sort — name|size|updated.
 . "$PSScriptRoot/c4k.ps1"
 
-$DefaultSteam = 'C:\Program Files (x86)\Steam'
+$DefaultSteam = if ($IsWindows) { 'C:\Program Files (x86)\Steam' } else { "$HOME/.local/share/Steam" }
 
 # "key"  "value" pairs of Valve's KeyValues text (enough for appmanifest and libraryfolders).
 function Get-VdfPairs([string] $Text) {
@@ -17,9 +17,9 @@ function Get-VdfPairs([string] $Text) {
     }
 }
 
-function Join-C4KPath([string] $Folder, [string] $Name) { if ($Folder.EndsWith('\')) { "$Folder$Name" } else { "$Folder\$Name" } }
+function Join-C4KPath([string] $Folder, [string] $Name) { Join-Path $Folder $Name }
 
-function Get-Parent([string] $Path) { $trimmed = $Path.TrimEnd('\'); $cut = $trimmed.LastIndexOf('\'); if ($cut -le 2) { $trimmed.Substring(0, $cut + 1) } else { $trimmed.Substring(0, $cut) } }
+function Get-Parent([string] $Path) { Split-Path $Path.TrimEnd('\', '/') -Parent }
 
 function Test-C4KPath([string] $Path) { try { $null -ne (Get-C4KItem $Path) } catch { $false } }
 

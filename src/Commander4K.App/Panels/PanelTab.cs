@@ -29,6 +29,7 @@ public sealed class PanelTab
     {
         _host = host;
         Path = path;
+        Marked = PanelMarks.Create(path);
         ColumnData = new ColumnLoader(host.HostFor);
     }
 
@@ -130,7 +131,8 @@ public sealed class PanelTab
     public string PathToRestore => Error is null && !(OriginFromItem && Origin is not null) ? Path : Origin ?? FailedReturnPath ?? Path;
 
     private static bool SameFolder(string a, string b) =>
-        string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static bool IsNetwork(string path) => VfsPath.GetScheme(path) is "net" or "sftp" or "ftp";
 
@@ -180,7 +182,7 @@ public sealed class PanelTab
 
     public List<VfsEntry> Entries { get; private set; } = [];
 
-    public HashSet<string> Marked { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Marked { get; private set; }
 
     public HashSet<string> BusyEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -244,7 +246,7 @@ public sealed class PanelTab
 
     public Task NavigateAsync(string path, string? focusName = null)
     {
-        if (!string.Equals(Path, path, StringComparison.OrdinalIgnoreCase))
+        if (!Marked.Comparer.Equals(Path, path))
         {
             SetFolderViewInfo(null, null);
         }
@@ -476,7 +478,7 @@ public sealed class PanelTab
         {
             ColumnData.Start([], 0, clear: true); // Cancels the previous folder's column work.
             Entries = parent is null ? [] : [ParentRow(parent)];
-            Marked.Clear();
+            Marked = PanelMarks.Create(path);
             DirectorySizes.Clear();
             IncompleteSizes.Clear();
             Cursor = 0;
@@ -577,7 +579,7 @@ public sealed class PanelTab
         }
 
         if (focusNamePending && focusName is not null && Entries.Any(e =>
-                string.Equals(e.Name, focusName, StringComparison.OrdinalIgnoreCase)))
+                Marked.Comparer.Equals(e.Name, focusName)))
         {
             FocusBy(null, focusName);
         }
@@ -594,12 +596,12 @@ public sealed class PanelTab
         var index = -1;
         if (path is not null)
         {
-            index = Entries.FindIndex(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
+            index = Entries.FindIndex(e => Marked.Comparer.Equals(e.Path, path));
         }
 
         if (index < 0 && name is not null)
         {
-            index = Entries.FindIndex(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+            index = Entries.FindIndex(e => Marked.Comparer.Equals(e.Name, name));
         }
 
         Cursor = index >= 0 ? index : Math.Clamp(Cursor, 0, Math.Max(0, Entries.Count - 1));

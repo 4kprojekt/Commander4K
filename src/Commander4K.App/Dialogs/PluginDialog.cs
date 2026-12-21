@@ -165,7 +165,8 @@ public sealed class PluginDialog : DialogWindow<IReadOnlyDictionary<string, stri
         if (typed.StartsWith('~'))
         {
             // "~/.ssh/id_ed25519" should open the picker in the user's .ssh folder.
-            typed = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + typed[1..].Replace('/', '\\');
+            typed = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                + typed[1..].Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
         }
 
         var current = typed.Length > 0 ? (field.Type == DialogFieldType.Folder ? typed : Path.GetDirectoryName(typed)) : null;

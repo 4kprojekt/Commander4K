@@ -10,6 +10,14 @@
       "preLaunchTask": "build app",
       "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0-windows/Commander4K.dll",
       "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0-windows",
+      "linux": {
+        "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0/Commander4K.dll",
+        "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0"
+      },
+      "osx": {
+        "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0/Commander4K.dll",
+        "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0"
+      },
       "console": "internalConsole",
       "stopAtEntry": false,
       "justMyCode": true
@@ -21,6 +29,14 @@
       "preLaunchTask": "build app",
       "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0-windows/Commander4K.dll",
       "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0-windows",
+      "linux": {
+        "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0/Commander4K.dll",
+        "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0"
+      },
+      "osx": {
+        "program": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0/Commander4K.dll",
+        "cwd": "${workspaceFolder}/src/Commander4K.App/bin/Debug/net10.0"
+      },
       "env": { "C4K_LANGUAGE": "en" },
       "console": "internalConsole"
     },

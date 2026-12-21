@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using Commander4K.PluginSdk;
 using Microsoft.Win32;
 
@@ -14,6 +15,7 @@ internal readonly record struct RegistryPath(string? HiveName, string SubKey, st
     public const string RootPath = "reg://";
     public const string ValueSeparator = @"\\";
 
+    [SupportedOSPlatform("windows")]
     public static readonly IReadOnlyList<(string Name, RegistryKey Key)> Hives =
     [
         ("HKCU", Microsoft.Win32.Registry.CurrentUser),
@@ -27,6 +29,7 @@ internal readonly record struct RegistryPath(string? HiveName, string SubKey, st
 
     public bool IsValue => ValueName is not null;
 
+    [SupportedOSPlatform("windows")]
     public RegistryKey Hive => ResolveHive(HiveName!);
 
     public string KeyPath => SubKey.Length == 0 ? RootPath + HiveName : $@"{RootPath}{HiveName}\{SubKey}";
@@ -60,6 +63,7 @@ internal readonly record struct RegistryPath(string? HiveName, string SubKey, st
     public static string ForSubKey(string keyPath, string name) =>
         keyPath.EndsWith("://", StringComparison.Ordinal) ? keyPath + name : keyPath + @"\" + name;
 
+    [SupportedOSPlatform("windows")]
     public static RegistryKey ResolveHive(string name)
     {
         foreach (var (hiveName, key) in Hives)

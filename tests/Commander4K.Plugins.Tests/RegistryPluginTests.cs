@@ -14,6 +14,11 @@ public sealed class RegistryPluginTests : IDisposable
     public RegistryPluginTests()
     {
         _keyPath = $@"reg://HKCU\{_subKey}";
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var key = Registry.CurrentUser.CreateSubKey(_subKey);
         key.SetValue("", "default text");
         key.SetValue("Version", "1.2.3");
@@ -24,7 +29,13 @@ public sealed class RegistryPluginTests : IDisposable
 
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
-    public void Dispose() => Registry.CurrentUser.DeleteSubKeyTree(_subKey, throwOnMissingSubKey: false);
+    public void Dispose()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(_subKey, throwOnMissingSubKey: false);
+        }
+    }
 
     [Theory]
     [InlineData("reg://", null, "", null)]
@@ -39,6 +50,7 @@ public sealed class RegistryPluginTests : IDisposable
     [Fact]
     public async Task Lists_subkeys_then_values()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows Registry is only available on Windows");
         var entries = new List<VfsEntry>();
         await foreach (var entry in _plugin.EnumerateAsync(_keyPath, TestToken))
         {
@@ -54,6 +66,7 @@ public sealed class RegistryPluginTests : IDisposable
     [Fact]
     public async Task Value_content_and_parent()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows Registry is only available on Windows");
         var valuePath = RegistryPath.ForValue(_keyPath, "Version");
 
         await using var stream = await _plugin.OpenReadAsync(valuePath, TestToken);
@@ -68,6 +81,7 @@ public sealed class RegistryPluginTests : IDisposable
     [Fact]
     public async Task Parallel_search_finds_value_data_in_nested_keys()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows Registry is only available on Windows");
         var hits = new List<SearchHit>();
         await foreach (var hit in _plugin.SearchAsync(new SearchQuery(_keyPath, ContainsText: "NEEDLE"), TestToken))
         {
@@ -83,6 +97,7 @@ public sealed class RegistryPluginTests : IDisposable
     [Fact]
     public async Task Search_by_name_pattern_matches_keys_and_values()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows Registry is only available on Windows");
         var names = new List<string>();
         await foreach (var hit in _plugin.SearchAsync(new SearchQuery(_keyPath, NamePattern: "*e*"), TestToken))
         {
@@ -95,6 +110,7 @@ public sealed class RegistryPluginTests : IDisposable
     [Fact]
     public async Task Create_and_delete_key()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows Registry is only available on Windows");
         var path = _plugin.Combine(_keyPath, "Created");
 
         await _plugin.CreateDirectoryAsync(path, TestToken);

@@ -115,7 +115,7 @@ public sealed class ColumnTests : IAsyncDisposable
     [Fact]
     public async Task Git_column_reports_modified_new_ignored_and_folder_rollup()
     {
-        Assert.SkipWhen(!(Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(d => File.Exists(Path.Combine(d.Trim(), "git.exe"))), "git is not installed");
+        GitTestSupport.RequireGit();
         var repo = Path.Combine(_folder, "repo");
         Directory.CreateDirectory(Path.Combine(repo, "src"));
         Git(repo, "init", "-q");

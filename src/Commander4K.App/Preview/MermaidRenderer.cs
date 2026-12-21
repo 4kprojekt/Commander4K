@@ -32,7 +32,7 @@ public static class MermaidRenderer
     private static TaskCompletionSource? _ready;
 
     /// <summary>Diagrams render only once the main window has handed over its HWND and WebView2 is installed.</summary>
-    public static bool IsAvailable => _windowHandle is not null && WebView2Host.RuntimeVersion() is not null;
+    public static bool IsAvailable => OperatingSystem.IsWindows() && _windowHandle is not null && WebView2Host.RuntimeVersion() is not null;
 
     /// <param name="windowHandle">The main window's HWND (the hidden controller's parent).</param>
     /// <param name="dataDirectory">The app's data folder (WebView2 profile and the extracted renderer page).</param>

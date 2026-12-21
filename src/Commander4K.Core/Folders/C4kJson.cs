@@ -102,10 +102,12 @@ public static class C4kJson
 
     public static string? String(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
-    /// <summary>A child of a VFS folder: backslashes on disks and shares, slashes elsewhere (SFTP, archives).</summary>
+    /// <summary>A child of a VFS folder: backslashes on Windows disks and shares, slashes elsewhere (POSIX, SFTP, archives).</summary>
     public static string ChildPath(string folder, string name)
     {
-        var backslash = VfsPath.GetScheme(folder) is VfsPath.FileScheme or VfsPath.SmbScheme && !folder.Contains("://", StringComparison.Ordinal);
+        var isWindowsPath = (folder.Length >= 2 && char.IsAsciiLetter(folder[0]) && folder[1] == ':')
+            || folder.StartsWith(@"\\", StringComparison.Ordinal);
+        var backslash = isWindowsPath || (OperatingSystem.IsWindows() && VfsPath.GetScheme(folder) is VfsPath.FileScheme or VfsPath.SmbScheme && !folder.Contains("://", StringComparison.Ordinal));
         var separator = backslash ? '\\' : '/';
         return folder.EndsWith('/') || folder.EndsWith('\\') ? folder + name : folder + separator + name;
     }
@@ -115,10 +117,16 @@ public static class C4kJson
     {
         if (path.StartsWith('~'))
         {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path.TrimStart('~').TrimStart('/', '\\').Replace('/', '\\'));
+            var rest = path.TrimStart('~').TrimStart('/', '\\')
+                .Replace('/', Path.DirectorySeparatorChar)
+                .Replace('\\', Path.DirectorySeparatorChar);
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), rest);
         }
 
-        if (path.Contains("://", StringComparison.Ordinal) || path.StartsWith(@"\\", StringComparison.Ordinal) || Path.IsPathRooted(path) && path.Length > 1 && path[1] == ':')
+        if (path.Contains("://", StringComparison.Ordinal)
+            || path.StartsWith(@"\\", StringComparison.Ordinal)
+            || (path.Length > 1 && char.IsAsciiLetter(path[0]) && path[1] == ':')
+            || (!OperatingSystem.IsWindows() && path.StartsWith('/')))
         {
             return path;
         }

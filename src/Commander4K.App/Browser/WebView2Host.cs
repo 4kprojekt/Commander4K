@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
@@ -39,6 +40,11 @@ public sealed partial class WebView2Host : NativeControlHost
     /// <summary>Installed Edge WebView2 runtime version, or <c>null</c> when it is not installed.</summary>
     public static string? RuntimeVersion()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
         try
         {
             return CoreWebView2Environment.GetAvailableBrowserVersionString();
@@ -53,6 +59,12 @@ public sealed partial class WebView2Host : NativeControlHost
     {
         var handle = base.CreateNativeControlCore(parent);
         _destroyed = false;
+        if (!OperatingSystem.IsWindows())
+        {
+            Failed?.Invoke(new PlatformNotSupportedException("WebView2 is only available on Windows."));
+            return handle;
+        }
+
         _ = InitializeAsync(handle.Handle);
         return handle;
     }
@@ -78,7 +90,7 @@ public sealed partial class WebView2Host : NativeControlHost
     /// <summary>Gives the keyboard back to the app's window (a page keeps it until something else takes it).</summary>
     public void ReleaseFocus()
     {
-        if (TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle is { } window)
+        if (OperatingSystem.IsWindows() && TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle is { } window)
         {
             SetFocus(window);
         }
@@ -157,11 +169,13 @@ public sealed partial class WebView2Host : NativeControlHost
     }
 
     /// <summary>Modifier state for keys the page reports through <c>AcceleratorKeyPressed</c>.</summary>
-    internal static bool IsKeyDown(int virtualKey) => (GetKeyState(virtualKey) & 0x8000) != 0;
+    internal static bool IsKeyDown(int virtualKey) => OperatingSystem.IsWindows() && (GetKeyState(virtualKey) & 0x8000) != 0;
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll")]
     private static partial short GetKeyState(int virtualKey);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll")]
     private static partial nint SetFocus(nint window);
 }

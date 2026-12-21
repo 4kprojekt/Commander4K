@@ -101,9 +101,11 @@ public sealed class C4kEditorView : DockPanel, IPanelModeView, ITitledModeView
 
         _web = new WebView2Host(Path.Combine(app.DataDirectory, "data", "webview2"));
         _web.Ready += controller => _ = StartPageAsync(controller);
-        _web.Failed += error => ShowMessage(error is WebView2RuntimeNotFoundException
-            ? Loc.T("Brak środowiska Microsoft Edge WebView2. Zainstaluj je: winget install Microsoft.EdgeWebView2Runtime")
-            : Loc.T("Nie udało się uruchomić edytora: {0}", error.Message));
+        _web.Failed += error => ShowMessage(!OperatingSystem.IsWindows()
+            ? Loc.T("Edytor graficzny (WebView2) jest dostępny tylko w systemie Windows.")
+            : error is WebView2RuntimeNotFoundException
+                ? Loc.T("Brak środowiska Microsoft Edge WebView2. Zainstaluj je: winget install Microsoft.EdgeWebView2Runtime")
+                : Loc.T("Nie udało się uruchomić edytora: {0}", error.Message));
 
         SetDock(_toolbar, Avalonia.Controls.Dock.Top);
         Children.Add(_toolbar);

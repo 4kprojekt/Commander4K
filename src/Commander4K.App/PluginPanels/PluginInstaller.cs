@@ -36,6 +36,13 @@ public static class PluginInstaller
             try
             {
                 var prepared = context.PrepareInstall(files, limits);
+                // Read from disk again: the version that counts is the downloaded manifest's against what is there now.
+                if (fromCatalog && PluginCatalogService.DowngradeRefusal(prepared.Manifest.Id, prepared.Manifest.Name, prepared.Manifest.Version,
+                        ManifestReader.Discover(context.Host.PluginRoots)) is { } refusal)
+                {
+                    return (null, [], refusal);
+                }
+
                 return (prepared, PluginSourceCheck.Scan(prepared.Files), null);
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -98,9 +105,12 @@ public static class PluginInstaller
         {
             try
             {
-                // New code needs a fresh look even when the permissions did not change: never inherit an earlier consent.
-                context.Host.Approvals.Disable(manifest.Id);
-                PluginAuthoring.Install(draft, overwrite: true);
+                // Compares the versions again: another install may have finished while the dialog was open.
+                if (PluginAuthoring.InstallWithConsent(draft, context.Host.Approvals, approve: enable, noDowngradeIn: fromCatalog ? context.Host.PluginRoots : null))
+                {
+                    context.Host.Audit.Record(manifest.Id, "approve", string.Join(",", manifest.Permissions), AuditOutcome.Info);
+                }
+
                 return null;
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
@@ -121,7 +131,7 @@ public static class PluginInstaller
 
         if (enable && context.Host.DiscoveredPlugins.FirstOrDefault(p => string.Equals(p.Manifest?.Id, manifest.Id, StringComparison.OrdinalIgnoreCase)) is { } installed)
         {
-            var blocker = await PluginManagerPanel.ApproveAsync(context.Host, installed);
+            var blocker = context.Host.PluginBlocker(installed);
             return new PluginInstallResult(blocker is null
                 ? Loc.T("Zainstalowano i włączono „{0}”.", manifest.Name)
                 : Loc.T("Zainstalowano „{0}”, ale nie działa: {1}", manifest.Name, blocker), Installed: true);

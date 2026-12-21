@@ -907,13 +907,33 @@ public sealed class PluginApprovalStore(string path)
     public void Approve(PluginManifest manifest) =>
         Save(manifest.Id, new PluginApproval(true, manifest.Permissions, manifest.Version, DateTimeOffset.Now));
 
-    public void Disable(string pluginId)
+    /// <summary>Returns the entry it stored (for <see cref="Restore"/>), or <c>null</c> when the plugin was never approved.</summary>
+    public PluginApproval? Disable(string pluginId)
     {
         lock (_gate)
         {
-            if (Load().TryGetValue(pluginId, out var approval))
+            if (!Load().TryGetValue(pluginId, out var approval))
             {
-                Save(pluginId, approval with { Enabled = false });
+                return null;
+            }
+
+            var disabled = approval with { Enabled = false };
+            Save(pluginId, disabled);
+            return disabled;
+        }
+    }
+
+    /// <summary>
+    /// Undoes one <see cref="Disable"/>, e.g. after an install that changed nothing. Does nothing when the entry is no
+    /// longer the one that call stored: the user has enabled or disabled the plugin since, and that answer stays.
+    /// </summary>
+    public void Restore(string pluginId, PluginApproval approval, PluginApproval disabled)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(Load().GetValueOrDefault(pluginId), disabled))
+            {
+                Save(pluginId, approval);
             }
         }
     }
@@ -922,11 +942,12 @@ public sealed class PluginApprovalStore(string path)
     {
         lock (_gate)
         {
-            var approvals = Load();
-            approvals[pluginId] = approval;
+            // Kept in memory only once it is on disk: a failed write must not leave a consent that nobody recorded.
+            var approvals = new Dictionary<string, PluginApproval>(Load(), StringComparer.OrdinalIgnoreCase) { [pluginId] = approval };
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(approvals, Options));
             File.Move(path + ".tmp", path, overwrite: true);
+            _approvals = approvals;
         }
     }
 

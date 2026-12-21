@@ -152,7 +152,8 @@ public sealed class AppHost : IAsyncDisposable
 
     /// <summary>Folders searched for external plugins: next to the exe and in the data folder.</summary>
     public IReadOnlyList<string> PluginRoots =>
-        [.. new[] { Path.Combine(AppContext.BaseDirectory, "plugins"), Path.Combine(DataDirectory, "plugins") }.Distinct(StringComparer.OrdinalIgnoreCase)];
+        [.. new[] { Path.Combine(AppContext.BaseDirectory, "plugins"), Path.Combine(DataDirectory, "plugins") }
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
 
     private readonly Dictionary<string, ScopedPluginHost> _hosts = new(StringComparer.OrdinalIgnoreCase);
 
@@ -389,8 +390,14 @@ public sealed class AppHost : IAsyncDisposable
     {
         if (VfsPath.GetScheme(target) is "sftp" or "ftp" && (item.KeyFile is not null || item.User is not null))
         {
-            Remote.SetLogin(target, new RemoteLogin(item.User ?? RemoteTransferVfsPlugin.UserNameOf(target) ?? Environment.UserName,
-                PrivateKeyFile: item.KeyFile is { } key ? item.Resolve(key) : null));
+            var resolvedKey = item.KeyFile is { } key ? RemoteLogin.ExpandKeyPath(item.Resolve(key)) : null;
+            var user = item.User ?? RemoteTransferVfsPlugin.UserNameOf(target) ?? Environment.UserName;
+            var existing = Remote.LoginFor(target);
+            var sameUser = existing is not null && string.Equals(existing.UserName, user, StringComparison.Ordinal);
+            var keyToUse = resolvedKey ?? (sameUser ? existing!.PrivateKeyFile : null);
+            var passphrase = sameUser && RemoteLogin.SameKeyPath(existing!.PrivateKeyFile, keyToUse) ? existing.Passphrase : null;
+            var password = sameUser && keyToUse is null ? existing!.Password : null;
+            Remote.SetLogin(target, new RemoteLogin(user, Password: password, PrivateKeyFile: keyToUse, Passphrase: passphrase));
         }
     }
 
@@ -501,9 +508,29 @@ public sealed class AppHost : IAsyncDisposable
         {
             var secret = SecretProtector.Unprotect(connection.Secret);
             Remote.SetLogin(connection.Path, connection.Auth == "key"
-                ? new RemoteLogin(connection.UserName ?? Environment.UserName, PrivateKeyFile: connection.KeyFile, Passphrase: secret)
+                ? new RemoteLogin(connection.UserName ?? Environment.UserName, PrivateKeyFile: RemoteLogin.ExpandKeyPath(connection.KeyFile), Passphrase: secret)
                 : new RemoteLogin(connection.UserName ?? Environment.UserName, Password: secret));
         }
+    }
+
+    /// <summary>Finds a saved SFTP/FTP connection matching <paramref name="path"/> by realm, or by host and port when no user is in the path.</summary>
+    public int FindSavedConnectionIndex(string path)
+    {
+        var realm = RemoteTransferVfsPlugin.RealmFor(path);
+        var exact = Settings.Connections.FindIndex(saved =>
+            string.Equals(RemoteTransferVfsPlugin.RealmFor(saved.Path), realm, StringComparison.OrdinalIgnoreCase));
+        if (exact >= 0 || RemoteTransferVfsPlugin.UserNameOf(path) is not null
+            || !Uri.TryCreate(path, UriKind.Absolute, out var target))
+        {
+            return exact;
+        }
+
+        var targetPort = target.Port > 0 ? target.Port : (target.Scheme.Equals("sftp", StringComparison.OrdinalIgnoreCase) ? 22 : 21);
+        return Settings.Connections.FindIndex(saved =>
+            Uri.TryCreate(saved.Path, UriKind.Absolute, out var candidate)
+            && candidate.Scheme.Equals(target.Scheme, StringComparison.OrdinalIgnoreCase)
+            && candidate.Host.Equals(target.Host, StringComparison.OrdinalIgnoreCase)
+            && (candidate.Port > 0 ? candidate.Port : (candidate.Scheme.Equals("sftp", StringComparison.OrdinalIgnoreCase) ? 22 : 21)) == targetPort);
     }
 
     /// <summary>Validates, persists and activates new key bindings; throws <see cref="FormatException"/> on a bad sequence.</summary>

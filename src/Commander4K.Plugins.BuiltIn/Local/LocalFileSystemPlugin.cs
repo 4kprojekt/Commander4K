@@ -7,7 +7,7 @@ namespace Commander4K.Plugins.BuiltIn.Local;
 /// <summary>
 /// Local disks. <c>C:\...</c> paths are served directly; <c>local://</c> is the virtual root listing the drives.
 /// </summary>
-public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifier, IVfsTreeListing
+public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsStagedWriter, IVfsChangeNotifier, IVfsTreeListing
 {
     public const string RootPath = "local://";
 
@@ -114,7 +114,8 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
             return null;
         }
 
-        return Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(local)) ?? RootPath;
+        var trimmed = local.Length > 1 ? Path.TrimEndingDirectorySeparator(local) : local;
+        return Path.GetDirectoryName(trimmed) ?? RootPath;
     }
 
     public string Combine(string directoryPath, string name)
@@ -143,6 +144,9 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
             BufferSize = 0,
         }));
 
+    public ValueTask<VfsStagedWrite> BeginWriteAsync(string path, bool overwrite, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<VfsStagedWrite>(LocalStagedWrite.Begin(RequireLocal(path), overwrite));
+
     public ValueTask CreateDirectoryAsync(string path, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(RequireLocal(path));
@@ -164,43 +168,47 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask MoveAsync(string sourcePath, string destinationPath, bool overwrite, CancellationToken cancellationToken)
-    {
-        var source = RequireLocal(sourcePath);
-        var destination = RequireLocal(destinationPath);
-        if (Directory.Exists(source))
-        {
-            Directory.Move(source, destination);
-        }
-        else
-        {
-            File.Move(source, destination, overwrite);
-        }
-
-        return ValueTask.CompletedTask;
-    }
+    public ValueTask MoveAsync(string sourcePath, string destinationPath, bool overwrite, CancellationToken cancellationToken) =>
+        LocalStagedWrite.MoveAsync(RequireLocal(sourcePath), RequireLocal(destinationPath), overwrite, cancellationToken);
 
     /// <remarks>The drive list (<c>local://</c>) has nothing to watch: an empty subscription, not an error (panels start there).</remarks>
     public IDisposable Watch(string directoryPath, Action changed) =>
         ToLocalPath(directoryPath) is { } local ? FileSystemListing.Watch(local, changed) : NoWatch.Instance;
 
-    /// <summary>Returns the Windows path, or <c>null</c> for the virtual drive list.</summary>
+    /// <summary>Returns the local OS path, or <c>null</c> for the virtual drive list.</summary>
     public static string? ToLocalPath(string path)
     {
         var stripped = VfsPath.StripScheme(path);
-        if (!ReferenceEquals(stripped, path))
-        {
-            // file:///C:/dir and local://C:\dir both reach here.
-            stripped = stripped.TrimStart('/').Replace('/', '\\');
-        }
-
+        var hadScheme = !ReferenceEquals(stripped, path);
         if (stripped.Length == 0)
         {
             return null;
         }
 
-        // "C:" alone means the drive's current directory to Win32; we always mean its root.
-        return stripped.Length == 2 && stripped[1] == ':' ? stripped + "\\" : stripped;
+        if (OperatingSystem.IsWindows())
+        {
+            if (hadScheme)
+            {
+                // file:///C:/dir and local://C:\dir both reach here.
+                stripped = stripped.TrimStart('/').Replace('/', '\\');
+            }
+
+            if (stripped.Length == 0)
+            {
+                return null;
+            }
+
+            // "C:" alone means the drive's current directory to Win32; we always mean its root.
+            return stripped.Length == 2 && stripped[1] == ':' ? stripped + "\\" : stripped;
+        }
+
+        if (hadScheme)
+        {
+            // file:///home/user -> /home/user; local:/// -> /; local://home -> /home.
+            stripped = "/" + stripped.TrimStart('/');
+        }
+
+        return stripped;
     }
 
     private static string RequireLocal(string path) =>
@@ -210,6 +218,11 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
     {
         foreach (var drive in DriveInfo.GetDrives())
         {
+            if (!OperatingSystem.IsWindows() && drive.Name != "/" && IsLinuxPseudoMount(drive))
+            {
+                continue;
+            }
+
             string? description;
             long size = -1;
             try
@@ -218,7 +231,9 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
                 if (drive.IsReady)
                 {
                     size = drive.TotalSize;
-                    var label = string.IsNullOrEmpty(drive.VolumeLabel) ? DescribeType(drive.DriveType) : drive.VolumeLabel;
+                    var label = string.IsNullOrEmpty(drive.VolumeLabel) || drive.VolumeLabel == drive.Name
+                        ? DescribeType(drive.DriveType)
+                        : drive.VolumeLabel;
                     description = Loc.T("{0} — wolne {1}", label, FormatBytes(drive.AvailableFreeSpace));
                 }
                 else
@@ -235,7 +250,31 @@ public sealed class LocalFileSystemPlugin : IVfsProviderPlugin, IVfsChangeNotifi
                 description = DescribeType(drive.DriveType);
             }
 
-            yield return new VfsEntry(drive.Name.TrimEnd('\\'), drive.Name, VfsEntryKind.Drive, size, Description: description);
+            var displayName = drive.Name == "/" ? "/" : drive.Name.TrimEnd('\\', '/');
+            yield return new VfsEntry(displayName, drive.Name, VfsEntryKind.Drive, size, Description: description);
+        }
+    }
+
+    private static bool IsLinuxPseudoMount(DriveInfo drive)
+    {
+        if (drive.Name.StartsWith("/proc", StringComparison.Ordinal)
+            || drive.Name.StartsWith("/sys", StringComparison.Ordinal)
+            || drive.Name.StartsWith("/dev", StringComparison.Ordinal)
+            || drive.Name.StartsWith("/run", StringComparison.Ordinal)
+            || drive.Name.StartsWith("/snap/", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        try
+        {
+            return drive.DriveType is DriveType.Ram or DriveType.Unknown or DriveType.NoRootDirectory
+                || !drive.IsReady
+                || drive.TotalSize <= 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 

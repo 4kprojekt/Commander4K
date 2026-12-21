@@ -158,4 +158,24 @@ public sealed class SshMonitorTests
         Assert.Equal(400.0 / 900 * 100, SshStatsParser.CpuPercent(before, after)!.Value, 3);
         Assert.Null(SshStatsParser.CpuPercent(after, after));
     }
+
+    [Fact]
+    public void Ssh_widget_has_automatic_default_refresh()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(5), Commander4K.Plugins.BuiltIn.Dashboard.WidgetCards.DefaultRefresh(Commander4K.Core.Folders.FolderViewIds.Ssh));
+    }
+
+    [Fact]
+    public void MergeLogin_preserves_saved_passphrase_and_expands_tilde()
+    {
+        var key = Path.Combine(".ssh", "v8", "deploy");
+        var expanded = RemoteLogin.ExpandKeyPath("~/" + key.Replace('\\', '/'));
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), key), expanded);
+
+        var merged = SshMonitor.MergeLogin(
+            new RemoteLogin("deploy", PrivateKeyFile: expanded),
+            new RemoteLogin("deploy", PrivateKeyFile: "~/" + key.Replace('\\', '/'), Passphrase: "secret"));
+        Assert.Equal("secret", merged!.Passphrase);
+        Assert.Equal(expanded, merged.PrivateKeyFile);
+    }
 }

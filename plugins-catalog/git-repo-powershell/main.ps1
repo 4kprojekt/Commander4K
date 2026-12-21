@@ -47,7 +47,8 @@ function Get-Overview([string] $Folder, $Options) {
         $reason = ($top.error ?? '').Trim()
         return "# Git`n`n**$(Format-Cell $Folder)** nie jest repozytorium Git.`n`n" + ($reason ? "``$(Format-Cell $reason)``" : '')
     }
-    $root = $top.output.Trim().Replace('/', '\')
+    $root = $top.output.Trim()
+    if ($IsWindows) { $root = $root.Replace('/', '\') }
     $commits = Get-Option $Options 'commits' 15
     $files = Get-Option $Options 'files' 30
     $refs = Get-Option $Options 'branches' 10
@@ -87,7 +88,7 @@ function Get-Overview([string] $Folder, $Options) {
         ) -join ' · '
     } else { 'brak zmian ✓' }
     [void]$md.AppendLine("| Zmiany | $summary |")
-    if ($root -ine $Folder.TrimEnd('\')) { [void]$md.AppendLine("| Repozytorium | $(Format-Cell $root) |") }
+    if ($root -ine $Folder.TrimEnd('\', '/')) { [void]$md.AppendLine("| Repozytorium | $(Format-Cell $root) |") }
     [void]$md.AppendLine()
 
     if ($changes.Count) {

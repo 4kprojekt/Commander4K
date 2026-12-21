@@ -92,8 +92,8 @@ public static partial class ManifestReader
         {
             foreach (var folder in Directory.EnumerateDirectories(root))
             {
-                // "<id>.new-xxxxxxxx" is an install in progress (or one Windows kept from finishing): never a plugin.
-                if (PluginAuthoring.IsTemporaryFolder(folder))
+                // An install in progress (or one Windows kept from finishing) is not a second copy of the plugin.
+                if (PluginFolderSwap.IsWorkingFolder(folder))
                 {
                     continue;
                 }
@@ -163,9 +163,14 @@ public static partial class ManifestReader
         }
         else
         {
+            var normalizedEntry = manifest.Runtime.Entry.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+            var hasDrivePrefix = normalizedEntry.Length >= 2 && char.IsAsciiLetter(normalizedEntry[0]) && normalizedEntry[1] == ':';
             var root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
-            var entry = Path.GetFullPath(Path.Combine(folder, manifest.Runtime.Entry));
-            if (!entry.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            var entry = Path.IsPathRooted(normalizedEntry) || hasDrivePrefix
+                ? normalizedEntry
+                : Path.GetFullPath(Path.Combine(folder, normalizedEntry));
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (Path.IsPathRooted(normalizedEntry) || hasDrivePrefix || !entry.StartsWith(root, comparison))
             {
                 errors.Add(Loc.T("runtime.entry musi wskazywać plik wewnątrz folderu wtyczki."));
             }

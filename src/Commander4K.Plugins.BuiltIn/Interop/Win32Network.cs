@@ -14,6 +14,11 @@ internal static unsafe class Win32Network
     /// <exception cref="Win32Exception">The server refused or could not be reached; see <c>NativeErrorCode</c>.</exception>
     public static List<ShareInfo> EnumerateShares(string server)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return [];
+        }
+
         var shares = new List<ShareInfo>();
         var resume = 0;
         int status;
@@ -57,6 +62,11 @@ internal static unsafe class Win32Network
     /// </summary>
     public static List<string> EnumerateBrowserServers()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return [];
+        }
+
         var resume = 0;
         var status = NetServerEnum(null, 100, out var buffer, MaxPreferredLength, out var read, out _, SvTypeAll, null, ref resume);
         try
@@ -86,6 +96,11 @@ internal static unsafe class Win32Network
     /// <summary>IPv4 neighbours currently in the ARP cache: hosts we have talked to recently, so probed first.</summary>
     public static List<IPAddress> GetArpNeighbours()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return GetLinuxArpNeighbours();
+        }
+
         uint size = 0;
         var status = GetIpNetTable(0, ref size, false);
         if (status != ErrorInsufficientBuffer || size == 0)
@@ -124,6 +139,11 @@ internal static unsafe class Win32Network
     /// <summary>Authenticates to a share for this logon session (no drive letter), like <c>net use \\srv\share</c>.</summary>
     public static void Connect(string uncPath, string? userName, string? password)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("SMB share authentication via Win32 is only supported on Windows.");
+        }
+
         var remote = Marshal.StringToHGlobalUni(uncPath);
         try
         {
@@ -138,5 +158,31 @@ internal static unsafe class Win32Network
         {
             Marshal.FreeHGlobal(remote);
         }
+    }
+
+    private static List<IPAddress> GetLinuxArpNeighbours()
+    {
+        var result = new List<IPAddress>();
+        if (!OperatingSystem.IsLinux() || !File.Exists("/proc/net/arp"))
+        {
+            return result;
+        }
+
+        try
+        {
+            foreach (var line in File.ReadLines("/proc/net/arp").Skip(1))
+            {
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 3 && parts[2] != "0x0" && IPAddress.TryParse(parts[0], out var address))
+                {
+                    result.Add(address);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return result;
     }
 }

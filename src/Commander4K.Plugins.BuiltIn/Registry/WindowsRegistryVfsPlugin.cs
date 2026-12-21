@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Security;
 using System.Text;
 using System.Threading.Channels;
@@ -33,6 +34,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
 
     public async IAsyncEnumerable<VfsEntry> EnumerateAsync(string path, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows Registry is only available on Windows.");
+        }
+
         var parsed = RegistryPath.Parse(path);
         if (parsed.IsRoot)
         {
@@ -63,6 +69,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
 
     public ValueTask<VfsEntry?> GetEntryAsync(string path, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return ValueTask.FromResult<VfsEntry?>(null);
+        }
+
         var parsed = RegistryPath.Parse(path);
         if (parsed.IsRoot)
         {
@@ -114,6 +125,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
     /// <summary>Value data as UTF-8 text (what F3 shows).</summary>
     public ValueTask<Stream> OpenReadAsync(string path, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows Registry is only available on Windows.");
+        }
+
         var parsed = RegistryPath.Parse(path);
         if (!parsed.IsValue)
         {
@@ -127,6 +143,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
 
     public ValueTask CreateDirectoryAsync(string path, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows Registry is only available on Windows.");
+        }
+
         var parsed = RegistryPath.Parse(path);
         if (parsed.IsRoot || parsed.IsValue || parsed.SubKey.Length == 0)
         {
@@ -139,6 +160,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
 
     public ValueTask DeleteAsync(string path, bool recursive, CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows Registry is only available on Windows.");
+        }
+
         var parsed = RegistryPath.Parse(path);
         if (parsed.IsRoot || (!parsed.IsValue && parsed.SubKey.Length == 0))
         {
@@ -163,13 +189,28 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
     }
 
     public bool CanSearch(string rootPath) =>
-        string.Equals(VfsPath.GetScheme(rootPath), RegistryPath.Scheme, StringComparison.Ordinal);
+        OperatingSystem.IsWindows()
+        && string.Equals(VfsPath.GetScheme(rootPath), RegistryPath.Scheme, StringComparison.Ordinal);
 
     /// <remarks>
     /// <see cref="SearchQuery.NamePattern"/> filters key and value names; <see cref="SearchQuery.ContainsText"/>, when
     /// set, additionally requires a value's data (or name) to contain the text, and then keys themselves never match.
     /// </remarks>
     public async IAsyncEnumerable<SearchHit> SearchAsync(SearchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            yield break;
+        }
+
+        await foreach (var hit in SearchWindowsAsync(query, cancellationToken).ConfigureAwait(false))
+        {
+            yield return hit;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async IAsyncEnumerable<SearchHit> SearchWindowsAsync(SearchQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
         var root = RegistryPath.Parse(query.RootPath);
@@ -244,6 +285,7 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
     }
 
     /// <summary>Emits the hits of one key and returns the sub-key paths still to visit.</summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<List<string>> SearchKeyAsync(
         RegistryKey hive,
         string hiveName,
@@ -332,6 +374,7 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
     private static bool MatchesName(SearchQuery query, string name) =>
         query.NamePattern is "*" or "" || FileSystemName.MatchesSimpleExpression(query.NamePattern, name, ignoreCase: !query.CaseSensitive);
 
+    [SupportedOSPlatform("windows")]
     private static VfsEntry CreateValueEntry(RegistryKey key, string keyPath, string name)
     {
         RegistryValueKind kind;
@@ -353,6 +396,7 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
             Description: $"{kind}: {FormatData(data, PreviewLength)}");
     }
 
+    [SupportedOSPlatform("windows")]
     private static object? SafeGetValue(RegistryKey key, string name)
     {
         try
@@ -399,9 +443,11 @@ public sealed class WindowsRegistryVfsPlugin : IVfsProviderPlugin, ISearchProvid
         return (start > 0 ? "…" : string.Empty) + data[start..end] + (end < data.Length ? "…" : string.Empty);
     }
 
+    [SupportedOSPlatform("windows")]
     private static RegistryKey OpenKey(RegistryPath path, bool writable) =>
         TryOpenKey(path, writable) ?? throw new DirectoryNotFoundException($"Registry key '{path.KeyPath}' does not exist.");
 
+    [SupportedOSPlatform("windows")]
     private static RegistryKey? TryOpenKey(RegistryPath path, bool writable)
     {
         try

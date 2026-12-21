@@ -151,7 +151,7 @@ public sealed class GitStatusColumnPlugin : IColumnMetadataPlugin
             new ProcessRunRequest("git", ["-C", folder, "-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal", "--", "."], Timeout: timeout),
             cancellationToken).ConfigureAwait(false);
         return status.ExitCode == 0
-            ? new RepositoryStatus(System.IO.Path.GetFullPath(top.Replace('/', '\\')), ParsePorcelain(status.Output))
+            ? new RepositoryStatus(System.IO.Path.GetFullPath(top.Replace('/', System.IO.Path.DirectorySeparatorChar)), ParsePorcelain(status.Output))
             : null;
     }
 

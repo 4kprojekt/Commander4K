@@ -163,7 +163,14 @@ public sealed class PreviewTests : IAsyncDisposable
         }
 
         Assert.Contains(entries, e => e.Kind == VfsEntryKind.Drive);
-        Assert.Contains(entries, e => e.Kind == VfsEntryKind.Directory && e.Path == Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(entries, e => e.Kind == VfsEntryKind.Directory && e.Path == Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        }
+        else
+        {
+            Assert.Contains(entries, e => e.Kind == VfsEntryKind.Directory && Directory.Exists(e.Path));
+        }
         Assert.Contains(entries, e => e.Path == "net://");
         Assert.Equal("NAS", entries[^1].Name); // Streamed after the local part.
         Assert.True(entries.FindIndex(e => e.Kind == VfsEntryKind.Drive) < entries.FindIndex(e => e.Kind == VfsEntryKind.Directory));

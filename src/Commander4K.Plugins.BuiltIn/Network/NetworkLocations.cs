@@ -21,6 +21,11 @@ public static class NetworkLocations
 
     public static IReadOnlyList<NetworkLocation> Read(string? folder = null)
     {
+        if (folder is null && !OperatingSystem.IsWindows())
+        {
+            return [];
+        }
+
         folder ??= DefaultFolder;
         if (!Directory.Exists(folder))
         {

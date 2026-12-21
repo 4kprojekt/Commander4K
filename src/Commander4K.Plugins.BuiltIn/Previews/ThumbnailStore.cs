@@ -70,7 +70,7 @@ public sealed class ThumbnailStore : IDisposable
     public static string ThumbnailName(VfsEntry image) =>
         $"{image.Name}.{image.Size}-{image.LastWriteTime.ToUnixTimeSeconds()}{Extension}";
 
-    /// <summary>A path inside a VFS folder: <c>\</c> on disks and shares, <c>/</c> behind a scheme.</summary>
+    /// <summary>A path inside a VFS folder: <c>\</c> on Windows disks and shares, <c>/</c> on POSIX or behind a scheme.</summary>
     internal static string Join(string folder, string name)
     {
         if (folder.EndsWith('/') || folder.EndsWith('\\'))
@@ -78,7 +78,14 @@ public sealed class ThumbnailStore : IDisposable
             return folder + name;
         }
 
-        var separator = folder.Contains("://", StringComparison.Ordinal) ? '/' : '\\';
+        if (folder.Contains("://", StringComparison.Ordinal) || folder.StartsWith('/'))
+        {
+            return folder + '/' + name;
+        }
+
+        var isWindowsPath = (folder.Length >= 2 && char.IsAsciiLetter(folder[0]) && folder[1] == ':')
+            || folder.StartsWith(@"\\", StringComparison.Ordinal);
+        var separator = isWindowsPath ? '\\' : Path.DirectorySeparatorChar;
         return folder + separator + name;
     }
 

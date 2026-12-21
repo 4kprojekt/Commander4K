@@ -3,10 +3,10 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>Commander4K.App</RootNamespace>
     <AssemblyName>Commander4K</AssemblyName>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="$([MSBuild]::IsOSPlatform('Windows')) or $(RuntimeIdentifier.StartsWith('win'))">app.manifest</ApplicationManifest>
     <!-- Generated (16–256 px, badge from 40 px); also embedded below for the window icons. -->
-    <ApplicationIcon>Assets\commander4k.ico</ApplicationIcon>
-    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationIcon Condition="$([MSBuild]::IsOSPlatform('Windows')) or $(RuntimeIdentifier.StartsWith('win'))">Assets\commander4k.ico</ApplicationIcon>
+    <BuiltInComInteropSupport Condition="$([MSBuild]::IsOSPlatform('Windows')) or $(RuntimeIdentifier.StartsWith('win'))">true</BuiltInComInteropSupport>
     <!-- [LibraryImport] (browser key state) generates unsafe stubs. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>

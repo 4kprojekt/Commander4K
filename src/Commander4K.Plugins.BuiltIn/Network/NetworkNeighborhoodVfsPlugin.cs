@@ -29,7 +29,7 @@ internal delegate void HostSink(string Display, string HostName, IPAddress? Addr
 /// saved Remote connections; the LAN listing streams cached hosts and live discoveries, while host level lists shares
 /// and service endpoints and share level streams files with an offline SQLite cache.
 /// </summary>
-public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChangeNotifier
+public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsStagedWriter, IVfsChangeNotifier
 {
     public const string RootPath = NetworkPath.RootPath;
     public const string LanPath = LanHostsFile.LanPath;
@@ -171,7 +171,13 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
 
         return string.Equals(parsed.ShareRoot, parsed.Unc, StringComparison.OrdinalIgnoreCase)
             ? NetworkPath.HostPath(parsed.Host)
-            : Path.GetDirectoryName(parsed.Unc);
+            : ParentUnc(parsed.Unc);
+    }
+
+    private static string? ParentUnc(string unc)
+    {
+        var sep = unc.LastIndexOf('\\');
+        return sep > 1 ? unc[..sep] : null;
     }
 
     public string Combine(string directoryPath, string name)
@@ -181,7 +187,7 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
         {
             NetworkPathLevel.Root => NetworkPath.HostPath(name),
             NetworkPathLevel.Host => $@"\\{parsed.Host}\{name}",
-            _ => Path.Join(parsed.Unc, name),
+            _ => $@"{parsed.Unc.TrimEnd('\\')}\{name.TrimStart('\\')}",
         };
     }
 
@@ -213,6 +219,9 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
             BufferSize = 0,
         }));
 
+    public ValueTask<VfsStagedWrite> BeginWriteAsync(string path, bool overwrite, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<VfsStagedWrite>(LocalStagedWrite.Begin(RequireShare(path), overwrite));
+
     public ValueTask CreateDirectoryAsync(string path, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(RequireShare(path));
@@ -234,21 +243,8 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask MoveAsync(string sourcePath, string destinationPath, bool overwrite, CancellationToken cancellationToken)
-    {
-        var source = RequireShare(sourcePath);
-        var destination = RequireShare(destinationPath);
-        if (Directory.Exists(source))
-        {
-            Directory.Move(source, destination);
-        }
-        else
-        {
-            File.Move(source, destination, overwrite);
-        }
-
-        return ValueTask.CompletedTask;
-    }
+    public ValueTask MoveAsync(string sourcePath, string destinationPath, bool overwrite, CancellationToken cancellationToken) =>
+        LocalStagedWrite.MoveAsync(RequireShare(sourcePath), RequireShare(destinationPath), overwrite, cancellationToken);
 
     /// <summary>Only shares have files to watch; network groups and host levels are virtual.</summary>
     public IDisposable Watch(string directoryPath, Action changed)
@@ -274,7 +270,8 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
         foreach (var saved in SavedConnections)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            yield return new VfsEntry(saved.Name, saved.Path, VfsEntryKind.Host, Description: saved.Description ?? saved.Path);
+            var kind = VfsPath.GetScheme(saved.Path) is "sftp" or "ftp" ? VfsEntryKind.Directory : VfsEntryKind.Host;
+            yield return new VfsEntry(saved.Name, saved.Path, kind, Description: saved.Description ?? saved.Path);
         }
 
         foreach (var location in NetworkLocations.Read())
@@ -467,7 +464,7 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
 
     private async Task EmitBrowserServersAsync(HostSink emit, CancellationToken cancellationToken)
     {
-        if (!LanDiscoveryEnabled)
+        if (!LanDiscoveryEnabled || !OperatingSystem.IsWindows())
         {
             return;
         }
@@ -731,17 +728,24 @@ public sealed class NetworkNeighborhoodVfsPlugin : IVfsProviderPlugin, IVfsChang
         }
 
         List<ShareInfo> shares;
-        try
-        {
-            shares = Win32Network.EnumerateShares(host);
-        }
-        catch (Win32Exception ex) when (ex.NativeErrorCode is NativeMethods.ErrorAccessDenied or NativeMethods.ErrorLogonFailure)
-        {
-            throw new VfsAuthenticationRequiredException(NetworkPath.HostPath(host), @"\\" + host, ex);
-        }
-        catch (Win32Exception)
+        if (!OperatingSystem.IsWindows())
         {
             shares = [];
+        }
+        else
+        {
+            try
+            {
+                shares = Win32Network.EnumerateShares(host);
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode is NativeMethods.ErrorAccessDenied or NativeMethods.ErrorLogonFailure)
+            {
+                throw new VfsAuthenticationRequiredException(NetworkPath.HostPath(host), @"\\" + host, ex);
+            }
+            catch (Win32Exception)
+            {
+                shares = [];
+            }
         }
 
         foreach (var share in shares)

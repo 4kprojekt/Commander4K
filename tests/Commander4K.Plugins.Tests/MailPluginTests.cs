@@ -517,6 +517,7 @@ public sealed class MailPluginTests : IAsyncLifetime
     [Fact]
     public async Task A_folder_that_cannot_be_listed_is_skipped_and_keeps_its_drafts()
     {
+        Assert.SkipWhen(!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess, "Unix root bypasses chmod 000 directory permissions");
         var backend = new FakeMailServer();
         backend.AddFolder("Drafts", "Szkice", MailSpecialFolder.Drafts, 7);
         var plugin = Start(backend);
@@ -1269,7 +1270,7 @@ public sealed class MailPluginTests : IAsyncLifetime
             new PreviewActionRequest(Entry(account), null, "search", new Dictionary<string, string>(), new Dictionary<string, string> { ["query"] = "faktura" }), Host(plugin), Token)).Content);
         Assert.Equal(20, found.Items.Count);
         Assert.Equal("faktura", found.Query);
-        Assert.All(found.Items, i => Assert.Contains(@"\2025\01\", i.Path, StringComparison.Ordinal));
+        Assert.All(found.Items, i => Assert.EndsWith(Path.Combine("2025", "01"), Path.GetDirectoryName(i.Path), StringComparison.Ordinal));
         Assert.Single(found.Items, i => i.Tags!.Contains("attachment"));
 
         PreviewActionTargets.TryParse(first.More!.Target, out var action, out var arguments);
@@ -1500,23 +1501,36 @@ public sealed class MailPluginTests : IAsyncLifetime
         return (lockFile.RootElement.GetProperty("machine").GetString()!, DateTimeOffset.Parse(lockFile.RootElement.GetProperty("lastTick").GetString()!, System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static FileSystemAccessRule ListRule() =>
         new(System.Security.Principal.WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
 
     private static void DenyListing(string folder)
     {
-        var info = new DirectoryInfo(folder);
-        var security = info.GetAccessControl();
-        security.AddAccessRule(ListRule());
-        info.SetAccessControl(security);
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(folder);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(ListRule());
+            info.SetAccessControl(security);
+            return;
+        }
+
+        File.SetUnixFileMode(folder, UnixFileMode.None);
     }
 
     private static void AllowListing(string folder)
     {
-        var info = new DirectoryInfo(folder);
-        var security = info.GetAccessControl();
-        security.RemoveAccessRule(ListRule());
-        info.SetAccessControl(security);
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(folder);
+            var security = info.GetAccessControl();
+            security.RemoveAccessRule(ListRule());
+            info.SetAccessControl(security);
+            return;
+        }
+
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     private string WriteAccount(string name, string imap, string user, string? since = null, string refresh = "1m", string? smtp = null)

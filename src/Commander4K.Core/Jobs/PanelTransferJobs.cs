@@ -146,19 +146,22 @@ public sealed class PanelProvideJob(
             // The source is opened before the target, so a failing download never truncates an existing file.
             await using var input = inline is null ? await openUrl(file.Url!, cancellationToken).ConfigureAwait(false) : null;
             long size;
-            await using (var output = await router.OpenWriteAsync(target, overwrite == OverwritePolicy.Overwrite, cancellationToken).ConfigureAwait(false))
+            await using (var write = await router.BeginWriteAsync(target, overwrite == OverwritePolicy.Overwrite, cancellationToken).ConfigureAwait(false))
             {
-                createdTarget = existing is null;
-                overwriting = existing is not null;
+                // With an atomic write there is nothing to clean up or to warn about: the target changes only on commit.
+                createdTarget = !write.IsAtomic && existing is null;
+                overwriting = !write.IsAtomic && existing is not null;
                 if (inline is not null)
                 {
-                    await output.WriteAsync(inline, cancellationToken).ConfigureAwait(false);
+                    await write.Stream.WriteAsync(inline, cancellationToken).ConfigureAwait(false);
                     size = inline.Length;
                 }
                 else
                 {
-                    size = await CopyAsync(input!, output, cancellationToken).ConfigureAwait(false);
+                    size = await CopyAsync(input!, write.Stream, cancellationToken).ConfigureAwait(false);
                 }
+
+                await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
             audit?.Invoke("provide.write", $"{target} ({size} B)", AuditOutcome.Allowed);

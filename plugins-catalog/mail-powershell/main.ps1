@@ -267,7 +267,7 @@ function New-MailBlankDraft([string] $Path, $Options) {
 $script:MailHostPattern = '^[^\s:/\\@]+(:\d{1,5})?$'
 $script:MailSchemaUrl = 'https://raw.githubusercontent.com/4kprojekt/Commander4K/main/docs/c4k.schema.json'
 
-function Test-MailLocalDiskPath([string] $Path) { $Path -match '^([A-Za-z]:[\\/]|\\\\[^\\])' }
+function Test-MailLocalDiskPath([string] $Path) { if ($IsWindows) { $Path -match '^([A-Za-z]:[\\/]|\\\\[^\\])' } else { $Path.StartsWith('/') } }
 
 # A free item name in $Folder like the app's C4kWriter.UniqueFileName: "name.c4k", "name 2.c4k", … (never overwrites).
 function Get-MailFreeItemName([string] $Folder, [string] $Name) {

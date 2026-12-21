@@ -458,6 +458,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_reads_native_exe_headers_and_imports()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe"); // MTP apphost
         var (preview, host, entry) = await CatalogPreviewOfAsync("pe-info-python", exe, "exe");
         var md = Assert.IsType<MarkdownPreview>(await preview.LoadAsync(entry, host, null, TestToken)).Markdown;
@@ -470,6 +471,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_lists_dll_exports_and_forwarders()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows kernel32.dll");
         var kernel32 = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
         var (preview, host, entry) = await CatalogPreviewOfAsync("pe-info-python", kernel32, "dll");
         var md = Assert.IsType<MarkdownPreview>(await preview.LoadAsync(entry, host, null, TestToken)).Markdown;
@@ -495,6 +497,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_survives_broken_import_table()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var bytes = await File.ReadAllBytesAsync(exe, TestToken);
         var lfanew = BitConverter.ToInt32(bytes, 0x3C);
@@ -518,6 +521,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_shows_version_and_execution_level()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows regedit.exe");
         var regedit = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "regedit.exe");
         var md = await RenderAsync("pe-info-python", regedit, "exe");
         Assert.Contains("## Uprawnienia", md, StringComparison.Ordinal);
@@ -530,6 +534,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_respects_read_budget()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var path = Path.Combine(_folder, "big.exe");
         await using (var output = File.Create(path))
@@ -547,6 +552,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_stops_endless_import_thunk_list()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var bytes = await File.ReadAllBytesAsync(exe, TestToken);
         var lfanew = BitConverter.ToInt32(bytes, 0x3C);
@@ -613,6 +619,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_resolves_dependencies()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var md = await RenderAsync("pe-info-python", exe, "exe");
         Assert.Contains("## Zależności", md, StringComparison.Ordinal);
@@ -629,6 +636,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_marks_missing_local_dependency()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var bytes = await File.ReadAllBytesAsync(exe, TestToken);
         var name = Encoding.ASCII.GetBytes("KERNEL32.dll\0");
@@ -661,6 +669,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_walks_app_local_dll_tree()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost and version.dll");
         var md = await RenderAsync("pe-info-python", await AppWithLocalDllAsync(), "exe");
         var start = md.IndexOf("## Zależności", StringComparison.Ordinal);
         Assert.True(start >= 0, md);
@@ -677,6 +686,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_dependency_walk_shares_one_budget_and_caps_api_sets()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost and version.dll");
         var app = await AppWithLocalDllAsync();
         const string code = """
             import types, os
@@ -714,6 +724,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_of_dll_shows_permissions_and_dependencies_after_exports()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows kernel32.dll");
         var kernel32 = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
         var md = await RenderAsync("pe-info-python", kernel32, "dll");
         var exports = md.IndexOf("## Eksporty", StringComparison.Ordinal);
@@ -740,6 +751,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_shows_embedded_signer()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows coreclr.dll PE signature");
         var coreclr = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "coreclr.dll");
         var md = await RenderAsync("pe-info-python", coreclr, "dll");
         Assert.Contains("## Podpis", md, StringComparison.Ordinal);
@@ -753,6 +765,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_preview_explains_missing_embedded_signature()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         // the locally built apphost is never signed (kernel32.dll is no good here: current Windows builds embed a signature in it)
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe");
         var md = await RenderAsync("pe-info-python", exe, "exe");
@@ -790,6 +803,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_signature_keeps_the_signer_when_attributes_are_broken()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows coreclr.dll PE signature");
         // coreclr.dll's signature with the OID of its first unauthenticated attribute (the timestamp) turned into a NULL
         var coreclr = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "coreclr.dll");
         const string code = """
@@ -960,6 +974,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_card_shows_architecture_signature_and_level()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows regedit.exe");
         var regedit = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "regedit.exe");
         var (preview, host, entry) = await CatalogPreviewOfAsync("pe-info-python", regedit, "exe");
 
@@ -978,6 +993,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Pe_card_warns_about_unsigned_file_outside_windows()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows PE apphost");
         var exe = Path.ChangeExtension(typeof(ExternalPluginTests).Assembly.Location, ".exe"); // the apphost is never signed
         var (preview, host, entry) = await CatalogPreviewOfAsync("pe-info-python", exe, "exe");
 
@@ -1913,7 +1929,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task PowerShell_plugin_runs_git_through_host()
     {
-        Assert.SkipWhen(!(Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(d => File.Exists(Path.Combine(d.Trim(), "git.exe"))), "git is not installed");
+        GitTestSupport.RequireGit();
         _ui.ActivePath = RepositoryRoot();
         await using var plugin = Start("git-powershell");
         var panel = new ExternalPanelPlugin(plugin, plugin.Manifest.Contributes!.Panels![0]);
@@ -1968,7 +1984,7 @@ public sealed class ExternalPluginTests : IAsyncLifetime
     [Fact]
     public async Task Git_repo_catalog_plugin_previews_a_repository()
     {
-        Assert.SkipWhen(!(Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(d => File.Exists(Path.Combine(d.Trim(), "git.exe"))), "git is not installed");
+        GitTestSupport.RequireGit();
         var repository = Path.Combine(_folder, "repo");
         Directory.CreateDirectory(repository);
         await GitAsync(repository, "init", "-b", "main");

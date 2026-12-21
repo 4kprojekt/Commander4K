@@ -117,13 +117,14 @@ public sealed class TaskManagerPanelPlugin : IPanelCardPlugin
                     totalMemory += memory;
                     var parent = parents.TryGetValue(pid, out var p) && p != pid && alive.Contains(p) ? p.ToString(CultureInfo.InvariantCulture) : null;
                     var severity = cpu >= 50 ? RowSeverity.Warning : process.SessionId == 0 ? RowSeverity.Muted : RowSeverity.Normal;
+                    var handles = TryHandleCount(process);
                     rows.Add(new PanelRow(
                         pid.ToString(CultureInfo.InvariantCulture),
                         parent,
                         [process.ProcessName, pid.ToString(CultureInfo.InvariantCulture), cpuText, SystemInfoPanelPlugin.Bytes(memory),
-                            process.Threads.Count.ToString(CultureInfo.CurrentCulture), process.HandleCount.ToString(CultureInfo.CurrentCulture)],
+                            process.Threads.Count.ToString(CultureInfo.CurrentCulture), handles.ToString(CultureInfo.CurrentCulture)],
                         severity,
-                        [null, pid, (long)(Math.Max(cpu, 0) * 1000), memory, process.Threads.Count, process.HandleCount]));
+                        [null, pid, (long)(Math.Max(cpu, 0) * 1000), memory, process.Threads.Count, handles]));
                 }
             }
 
@@ -170,7 +171,7 @@ public sealed class TaskManagerPanelPlugin : IPanelCardPlugin
                     new(Loc.T("Pamięć prywatna"), SystemInfoPanelPlugin.Bytes(process.PrivateMemorySize64)),
                     new(Loc.T("Szczyt pamięci roboczej"), SystemInfoPanelPlugin.Bytes(process.PeakWorkingSet64)),
                     new(Loc.T("Pamięć wirtualna"), SystemInfoPanelPlugin.Bytes(process.VirtualMemorySize64)),
-                    new(Loc.T("Uchwyty"), process.HandleCount.ToString(CultureInfo.CurrentCulture)),
+                    new(Loc.T("Uchwyty"), TryHandleCount(process).ToString(CultureInfo.CurrentCulture)),
                     new(Loc.T("Wątki"), process.Threads.Count.ToString(CultureInfo.CurrentCulture)),
                     new(Loc.T("Sesja"), process.SessionId.ToString(CultureInfo.CurrentCulture)),
                 };
@@ -266,10 +267,10 @@ public sealed class TaskManagerPanelPlugin : IPanelCardPlugin
                         break;
                     }
 
-                    modules.Add(new(module.ModuleName, $"{module.FileVersionInfo.FileVersion} · {SystemInfoPanelPlugin.Bytes(module.ModuleMemorySize)} · {module.FileName}"));
+                    modules.Add(new(module.ModuleName, $"{TryModuleVersion(module)} · {SystemInfoPanelPlugin.Bytes(module.ModuleMemorySize)} · {module.FileName}"));
                 }
             }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or Win32Exception or InvalidOperationException or NotSupportedException)
             {
                 // Access denied (elevated / protected process) or a process of another architecture.
                 modules.Add(new(Loc.T("Brak dostępu"), ex.Message));
@@ -278,8 +279,43 @@ public sealed class TaskManagerPanelPlugin : IPanelCardPlugin
             return modules;
         }
 
+        private static string TryModuleVersion(ProcessModule module)
+        {
+            try
+            {
+                return module.FileVersionInfo.FileVersion ?? string.Empty;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                return string.Empty;
+            }
+        }
+
         private static string? CommandLine(int pid)
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                if (!OperatingSystem.IsLinux())
+                {
+                    return null;
+                }
+
+                try
+                {
+                    var bytes = File.ReadAllBytes($"/proc/{pid}/cmdline");
+                    if (bytes.Length == 0)
+                    {
+                        return null;
+                    }
+
+                    return System.Text.Encoding.UTF8.GetString(bytes).Replace('\0', ' ').Trim();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return null;
+                }
+            }
+
             try
             {
                 using var searcher = new ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {pid}");
@@ -310,9 +346,21 @@ public sealed class TaskManagerPanelPlugin : IPanelCardPlugin
             {
                 items.Add(new(key, value()));
             }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or Win32Exception or InvalidOperationException or NotSupportedException)
             {
                 items.Add(new(key, Loc.T("(brak dostępu)")));
+            }
+        }
+
+        private static int TryHandleCount(Process process)
+        {
+            try
+            {
+                return process.HandleCount;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                return 0;
             }
         }
 

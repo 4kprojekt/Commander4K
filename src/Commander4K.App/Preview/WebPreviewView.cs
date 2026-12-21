@@ -107,14 +107,18 @@ public sealed class WebPreviewView : UserControl, IDisposable
             // Only a positive answer is cached: the runtime may be installed while the app runs.
             if (!_supported)
             {
-                _supported = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA && WebView2Host.RuntimeVersion() is not null;
+                _supported = OperatingSystem.IsWindows()
+                    && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+                    && WebView2Host.RuntimeVersion() is not null;
             }
 
             return _supported;
         }
     }
 
-    public static string UnavailableMessage => Loc.T("Ten podgląd potrzebuje WebView2 (Microsoft Edge WebView2 Runtime).");
+    public static string UnavailableMessage => OperatingSystem.IsWindows()
+        ? Loc.T("Ten podgląd potrzebuje WebView2 (Microsoft Edge WebView2 Runtime).")
+        : Loc.T("Ten podgląd wymaga środowiska WebView2, które jest dostępne tylko w systemie Windows.");
 
     /// <summary>
     /// Shows <paramref name="preview"/> for <paramref name="entry"/>: the file is opened through <paramref name="host"/>

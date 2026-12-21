@@ -49,7 +49,7 @@ public sealed class McpHttpServer(McpServer server, Func<string?> token) : IAsyn
             catch (HttpListenerException ex)
             {
                 listener.Close();
-                return ex.ErrorCode is 183 or 32 || ex.Message.Contains("in use", StringComparison.OrdinalIgnoreCase)
+                return IsAddressInUse(ex)
                     ? McpStartResult.PortBusy
                     : McpStartResult.Failed;
             }
@@ -187,7 +187,14 @@ public sealed class McpHttpServer(McpServer server, Func<string?> token) : IAsyn
         var response = context.Response;
         if (request.ContentLength64 > MaxBodyBytes)
         {
+            // Managed HttpListener on Unix closes the socket with RST if we reply before draining a modest in-flight body.
+            if (!OperatingSystem.IsWindows() && request.ContentLength64 <= MaxBodyBytes * 2L)
+            {
+                await DrainBoundedAsync(request.InputStream, MaxBodyBytes * 2L, ct);
+            }
+
             response.StatusCode = 413;
+            response.KeepAlive = false;
             return;
         }
 
@@ -320,5 +327,27 @@ public sealed class McpHttpServer(McpServer server, Func<string?> token) : IAsyn
 
         var given = Encoding.UTF8.GetBytes(header["Bearer ".Length..].Trim());
         return CryptographicOperations.FixedTimeEquals(given, Encoding.UTF8.GetBytes(expected));
+    }
+
+    private static bool IsAddressInUse(HttpListenerException ex) =>
+        ex.ErrorCode is 183 or 32 or 98 or 48 or 10048
+        || ex.InnerException is System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.AddressAlreadyInUse }
+        || ex.Message.Contains("in use", StringComparison.OrdinalIgnoreCase)
+        || ex.Message.Contains("conflicts with an existing registration", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task DrainBoundedAsync(Stream stream, long maxBytes, CancellationToken ct)
+    {
+        var buffer = new byte[Math.Min(16384, (int)Math.Min(maxBytes, int.MaxValue))];
+        long drained = 0;
+        while (drained < maxBytes)
+        {
+            var read = await stream.ReadAsync(buffer, ct);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            drained += read;
+        }
     }
 }

@@ -36,7 +36,7 @@ internal interface IRemoteSession : IAsyncDisposable
 /// <param name="HostKeyFingerprint">SHA-256 fingerprint presented by the server.</param>
 public delegate bool HostKeyValidator(string host, int port, string HostKeyFingerprint);
 
-internal sealed class SftpSession(SftpClient client) : IRemoteSession
+internal sealed class SftpSession(SftpClient client, SudoSshOperations sudo) : IRemoteSession
 {
     /// <summary>
     /// Connects with every method the login allows — private key(s), password, and keyboard-interactive answered with
@@ -56,7 +56,8 @@ internal sealed class SftpSession(SftpClient client) : IRemoteSession
         try
         {
             await client.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            return new SftpSession(client);
+            var sudo = new SudoSshOperations(info, hostKeyValidator, keepAlive, endpoint.Host, endpoint.Port);
+            return new SftpSession(client, sudo);
         }
         catch (SshAuthenticationException ex)
         {
@@ -74,7 +75,8 @@ internal sealed class SftpSession(SftpClient client) : IRemoteSession
     {
         // An explicit key file, or else the host's ~/.ssh/config keys and the default ~/.ssh keys when there is no
         // password either. Keys that need a passphrase we do not have are skipped instead of failing the whole connection.
-        var keyFiles = login.PrivateKeyFile is { Length: > 0 } file ? [file]
+        var expandedKey = RemoteLogin.ExpandKeyPath(login.PrivateKeyFile);
+        var keyFiles = expandedKey is { Length: > 0 } file ? [file]
             : login.Password is null ? RemoteLogin.DefaultKeyFiles(host) : [];
         var keys = new List<IPrivateKeySource>();
         foreach (var path in keyFiles)
@@ -85,7 +87,7 @@ internal sealed class SftpSession(SftpClient client) : IRemoteSession
             }
             catch (Exception ex) when (ex is SshException or IOException or UnauthorizedAccessException or ArgumentException)
             {
-                if (login.PrivateKeyFile is not null)
+                if (expandedKey is not null)
                 {
                     throw new IOException($"The key '{path}' cannot be read: {ex.Message}", ex);
                 }
@@ -121,12 +123,46 @@ internal sealed class SftpSession(SftpClient client) : IRemoteSession
 
     public async IAsyncEnumerable<VfsEntry> ListAsync(RemoteEndpoint endpoint, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await foreach (var file in client.ListDirectoryAsync(endpoint.RemotePath, cancellationToken).ConfigureAwait(false))
+        var enumerator = client.ListDirectoryAsync(endpoint.RemotePath, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        bool hasNext;
+        IReadOnlyList<VfsEntry>? fallback = null;
+        try
         {
-            if (file.Name is not ("." or ".."))
+            hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
+        }
+        catch (SftpPermissionDeniedException ex)
+        {
+            await enumerator.DisposeAsync().ConfigureAwait(false);
+            fallback = await sudo.ListAsync(endpoint, ex, cancellationToken).ConfigureAwait(false);
+            hasNext = false;
+        }
+
+        if (fallback is not null)
+        {
+            foreach (var entry in fallback)
             {
-                yield return ToEntry(endpoint, file);
+                yield return entry;
             }
+
+            yield break;
+        }
+
+        try
+        {
+            while (hasNext)
+            {
+                var file = enumerator.Current;
+                if (file.Name is not ("." or ".."))
+                {
+                    yield return ToEntry(endpoint, file);
+                }
+
+                hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await enumerator.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -140,75 +176,120 @@ internal sealed class SftpSession(SftpClient client) : IRemoteSession
         {
             return null;
         }
+        catch (SftpPermissionDeniedException ex)
+        {
+            return await sudo.GetEntryAsync(endpoint, ex, cancellationToken).ConfigureAwait(false);
+        }
     }
 
-    public async Task<Stream> OpenReadAsync(string remotePath, CancellationToken cancellationToken) =>
-        await client.OpenAsync(remotePath, FileMode.Open, FileAccess.Read, cancellationToken).ConfigureAwait(false);
+    public async Task<Stream> OpenReadAsync(string remotePath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await client.OpenAsync(remotePath, FileMode.Open, FileAccess.Read, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SftpPermissionDeniedException ex)
+        {
+            return await sudo.OpenReadAsync(remotePath, ex, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
-    public async Task<Stream> OpenWriteAsync(string remotePath, bool overwrite, CancellationToken cancellationToken) =>
-        await client.OpenAsync(remotePath, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, cancellationToken).ConfigureAwait(false);
+    public async Task<Stream> OpenWriteAsync(string remotePath, bool overwrite, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await client.OpenAsync(remotePath, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SftpPermissionDeniedException ex)
+        {
+            return await sudo.OpenWriteAsync(remotePath, overwrite, ex, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
-    public Task CreateDirectoryAsync(string remotePath, CancellationToken cancellationToken) =>
-        client.CreateDirectoryAsync(remotePath, cancellationToken);
+    public async Task CreateDirectoryAsync(string remotePath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await client.CreateDirectoryAsync(remotePath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SftpPermissionDeniedException ex)
+        {
+            await sudo.CreateDirectoryAsync(remotePath, ex, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>SFTP only removes empty directories: delete files on the way down, directories deepest first.</summary>
     public async Task DeleteAsync(string remotePath, bool isDirectory, CancellationToken cancellationToken)
     {
-        if (!isDirectory)
+        try
         {
-            await client.DeleteFileAsync(remotePath, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        var directories = new List<string>();
-        var pending = new Stack<string>([remotePath]);
-        while (pending.Count > 0)
-        {
-            var directory = pending.Pop();
-            directories.Add(directory);
-            await foreach (var item in client.ListDirectoryAsync(directory, cancellationToken).ConfigureAwait(false))
+            if (!isDirectory)
             {
-                if (item.Name is "." or "..")
-                {
-                    continue;
-                }
+                await client.DeleteFileAsync(remotePath, cancellationToken).ConfigureAwait(false);
+                return;
+            }
 
-                if (item.IsDirectory && !item.IsSymbolicLink)
+            var directories = new List<string>();
+            var pending = new Stack<string>([remotePath]);
+            while (pending.Count > 0)
+            {
+                var directory = pending.Pop();
+                directories.Add(directory);
+                await foreach (var item in client.ListDirectoryAsync(directory, cancellationToken).ConfigureAwait(false))
                 {
-                    pending.Push(item.FullName);
-                }
-                else
-                {
-                    await client.DeleteFileAsync(item.FullName, cancellationToken).ConfigureAwait(false); // Links are removed, not followed.
+                    if (item.Name is "." or "..")
+                    {
+                        continue;
+                    }
+
+                    if (item.IsDirectory && !item.IsSymbolicLink)
+                    {
+                        pending.Push(item.FullName);
+                    }
+                    else
+                    {
+                        await client.DeleteFileAsync(item.FullName, cancellationToken).ConfigureAwait(false); // Links are removed, not followed.
+                    }
                 }
             }
-        }
 
-        for (var i = directories.Count - 1; i >= 0; i--)
+            for (var i = directories.Count - 1; i >= 0; i--)
+            {
+                await client.DeleteDirectoryAsync(directories[i], cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (SftpPermissionDeniedException ex)
         {
-            await client.DeleteDirectoryAsync(directories[i], cancellationToken).ConfigureAwait(false);
+            await sudo.DeleteAsync(remotePath, isDirectory, ex, cancellationToken).ConfigureAwait(false);
         }
     }
 
     public async Task MoveAsync(string sourcePath, string destinationPath, bool isDirectory, bool overwrite, CancellationToken cancellationToken)
     {
-        if (await client.ExistsAsync(destinationPath, cancellationToken).ConfigureAwait(false))
+        try
         {
-            if (!overwrite || isDirectory)
+            if (await client.ExistsAsync(destinationPath, cancellationToken).ConfigureAwait(false))
             {
-                throw new IOException(Loc.T("„{0}” już istnieje.", destinationPath));
+                if (!overwrite || isDirectory)
+                {
+                    throw new IOException(Loc.T("„{0}” już istnieje.", destinationPath));
+                }
+
+                await client.DeleteFileAsync(destinationPath, cancellationToken).ConfigureAwait(false);
             }
 
-            await client.DeleteFileAsync(destinationPath, cancellationToken).ConfigureAwait(false);
+            await client.RenameFileAsync(sourcePath, destinationPath, cancellationToken).ConfigureAwait(false);
         }
-
-        await client.RenameFileAsync(sourcePath, destinationPath, cancellationToken).ConfigureAwait(false);
+        catch (SftpPermissionDeniedException ex)
+        {
+            await sudo.MoveAsync(sourcePath, destinationPath, isDirectory, overwrite, ex, cancellationToken).ConfigureAwait(false);
+        }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
+        await sudo.DisposeAsync().ConfigureAwait(false);
         client.Dispose();
-        return ValueTask.CompletedTask;
     }
 
     private static VfsEntry ToEntry(RemoteEndpoint endpoint, ISftpFile file)
@@ -442,96 +523,101 @@ internal sealed class FtpSession(AsyncFtpClient client) : IRemoteSession
     /// The caller's end of a transfer pipe. Disposing an upload stream finishes the data and waits for the server to
     /// confirm (errors surface here); disposing a download early aborts it.
     /// </summary>
-    private sealed class PipedTransferStream(Stream inner, Task transfer, CancellationTokenSource abort, bool writable) : Stream
+}
+
+/// <summary>
+/// The caller's end of a transfer pipe. Disposing an upload stream finishes the data and waits for the server to
+/// confirm (errors surface here); disposing a download early aborts it.
+/// </summary>
+internal sealed class PipedTransferStream(Stream inner, Task transfer, CancellationTokenSource abort, bool writable) : Stream
+{
+    private int _closed;
+
+    public override bool CanRead => !writable && inner.CanRead;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => writable;
+
+    public override long Length => inner.Length;
+
+    public override long Position
     {
-        private int _closed;
+        get => inner.Position;
+        set => throw new NotSupportedException();
+    }
 
-        public override bool CanRead => !writable && inner.CanRead;
+    public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
 
-        public override bool CanSeek => false;
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        inner.ReadAsync(buffer, cancellationToken);
 
-        public override bool CanWrite => writable;
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        inner.ReadAsync(buffer, offset, count, cancellationToken);
 
-        public override long Length => inner.Length;
+    public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
 
-        public override long Position
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+        inner.WriteAsync(buffer, cancellationToken);
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        inner.WriteAsync(buffer, offset, count, cancellationToken);
+
+    public override void Flush() => inner.Flush();
+
+    public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
         {
-            get => inner.Position;
-            set => throw new NotSupportedException();
+            CloseAsync().AsTask().GetAwaiter().GetResult();
         }
 
-        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        base.Dispose(disposing);
+    }
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            inner.ReadAsync(buffer, cancellationToken);
+    public override async ValueTask DisposeAsync()
+    {
+        await CloseAsync().ConfigureAwait(false);
+        await base.DisposeAsync().ConfigureAwait(false);
+    }
 
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            inner.ReadAsync(buffer, offset, count, cancellationToken);
-
-        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
-
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
-            inner.WriteAsync(buffer, cancellationToken);
-
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            inner.WriteAsync(buffer, offset, count, cancellationToken);
-
-        public override void Flush() => inner.Flush();
-
-        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
+    private async ValueTask CloseAsync()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
         {
-            if (disposing)
-            {
-                CloseAsync().AsTask().GetAwaiter().GetResult();
-            }
-
-            base.Dispose(disposing);
+            return;
         }
 
-        public override async ValueTask DisposeAsync()
+        if (writable)
         {
-            await CloseAsync().ConfigureAwait(false);
-            await base.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await inner.DisposeAsync().ConfigureAwait(false); // Completes the pipe: end of the uploaded data.
+            }
+            catch (Exception) when (transfer.IsFaulted)
+            {
+                // The upload already failed; its exception is the meaningful one.
+            }
+
+            await transfer.ConfigureAwait(false);
+        }
+        else
+        {
+            if (!transfer.IsCompleted)
+            {
+                await abort.CancelAsync().ConfigureAwait(false);
+            }
+
+            await inner.DisposeAsync().ConfigureAwait(false);
+            await transfer.ConfigureAwait(false); // Never throws: download errors go to the reader.
         }
 
-        private async ValueTask CloseAsync()
-        {
-            if (Interlocked.Exchange(ref _closed, 1) != 0)
-            {
-                return;
-            }
-
-            if (writable)
-            {
-                try
-                {
-                    await inner.DisposeAsync().ConfigureAwait(false); // Completes the pipe: end of the uploaded data.
-                }
-                catch (Exception) when (transfer.IsFaulted)
-                {
-                    // The upload already failed; its exception is the meaningful one.
-                }
-
-                await transfer.ConfigureAwait(false);
-            }
-            else
-            {
-                if (!transfer.IsCompleted)
-                {
-                    await abort.CancelAsync().ConfigureAwait(false);
-                }
-
-                await inner.DisposeAsync().ConfigureAwait(false);
-                await transfer.ConfigureAwait(false); // Never throws: download errors go to the reader.
-            }
-
-            abort.Dispose();
-        }
+        abort.Dispose();
     }
 }

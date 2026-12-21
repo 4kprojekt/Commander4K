@@ -231,7 +231,7 @@ public sealed class McpConnectWindow : ToolWindow
         return VfsPath.GetScheme(folder) switch
         {
             VfsPath.FileScheme => !folder.Contains("://", StringComparison.Ordinal) && Path.IsPathFullyQualified(folder),
-            VfsPath.SmbScheme => folder.TrimStart('\\').TrimEnd('\\').Contains('\\'),
+            VfsPath.SmbScheme => folder.TrimStart('\\', '/').TrimEnd('\\', '/').IndexOfAny(['\\', '/']) >= 0,
             "sftp" or "ftp" => true,
             _ => false,
         };

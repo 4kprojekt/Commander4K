@@ -26,12 +26,12 @@ public static partial class RuntimeCatalog
         var detections = new[]
         {
             DetectAsync("node", "Node.js", ["node"], ["--version"], cancellationToken),
-            DetectAsync("python", "Python", ["python", "py"], ["--version"], cancellationToken),
+            DetectAsync("python", "Python", OperatingSystem.IsWindows() ? ["python", "py"] : ["python3", "python"], ["--version"], cancellationToken),
             DetectPowerShellAsync(cancellationToken),
             DetectDotnetAsync(cancellationToken),
         };
         var results = await Task.WhenAll(detections).ConfigureAwait(false);
-        return [.. results, new RuntimeInfo("exe", Loc.T("Program Windows (exe)"), Loc.T("(system)"), null)];
+        return [.. results, new RuntimeInfo("exe", OperatingSystem.IsWindows() ? Loc.T("Program Windows (exe)") : Loc.T("Program wykonywalny"), Loc.T("(system)"), null)];
     }
 
     /// <summary>Supports space-separated <c>&gt;=</c>, <c>&gt;</c>, <c>&lt;=</c>, <c>&lt;</c>, <c>=</c>, <c>^X</c> and a bare <c>X.Y</c> (meaning &gt;=).</summary>
@@ -89,14 +89,23 @@ public static partial class RuntimeCatalog
         return null;
     }
 
-    public static string InstallHint(string type) => type.ToLowerInvariant() switch
-    {
-        "node" => "Zainstaluj: winget install OpenJS.NodeJS.LTS",
-        "python" => "Zainstaluj: winget install Python.Python.3.13",
-        "powershell" => "Zainstaluj: winget install Microsoft.PowerShell",
-        "dotnet" => "Zainstaluj: winget install Microsoft.DotNet.Runtime.10",
-        _ => string.Empty,
-    };
+    public static string InstallHint(string type) => OperatingSystem.IsWindows()
+        ? type.ToLowerInvariant() switch
+        {
+            "node" => "Zainstaluj: winget install OpenJS.NodeJS.LTS",
+            "python" => "Zainstaluj: winget install Python.Python.3.13",
+            "powershell" => "Zainstaluj: winget install Microsoft.PowerShell",
+            "dotnet" => "Zainstaluj: winget install Microsoft.DotNet.Runtime.10",
+            _ => string.Empty,
+        }
+        : type.ToLowerInvariant() switch
+        {
+            "node" => "Zainstaluj pakiet nodejs (np. sudo apt install nodejs)",
+            "python" => "Zainstaluj pakiet python3 (np. sudo apt install python3)",
+            "powershell" => "Zainstaluj pakiet powershell (pwsh)",
+            "dotnet" => "Zainstaluj pakiet dotnet-runtime-10.0",
+            _ => string.Empty,
+        };
 
     /// <summary>Command line that starts the plugin with stdio redirected for the JSON-RPC connection.</summary>
     public static ProcessStartInfo BuildStartInfo(RuntimeInfo runtime, string entry, string folder)
@@ -139,13 +148,14 @@ public static partial class RuntimeCatalog
     {
         foreach (var candidate in candidates)
         {
-            if (ExternalToolsService.ResolveExecutable(candidate + ".exe") is not { } executable)
+            var executableName = OperatingSystem.IsWindows() ? candidate + ".exe" : candidate;
+            if (ExternalToolsService.ResolveExecutable(executableName) is not { } executable)
             {
                 continue;
             }
 
             // The Microsoft Store "python.exe" alias in WindowsApps only opens the Store; skip it.
-            if (executable.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+            if (OperatingSystem.IsWindows() && executable.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -163,7 +173,7 @@ public static partial class RuntimeCatalog
     private static async Task<RuntimeInfo> DetectPowerShellAsync(CancellationToken cancellationToken)
     {
         var pwsh = await DetectAsync("powershell", "PowerShell", ["pwsh"], ["--version"], cancellationToken).ConfigureAwait(false);
-        if (pwsh.IsInstalled)
+        if (pwsh.IsInstalled || !OperatingSystem.IsWindows())
         {
             return pwsh;
         }
@@ -177,7 +187,7 @@ public static partial class RuntimeCatalog
 
     private static async Task<RuntimeInfo> DetectDotnetAsync(CancellationToken cancellationToken)
     {
-        if (ExternalToolsService.ResolveExecutable("dotnet.exe") is not { } dotnet)
+        if (ExternalToolsService.ResolveExecutable(OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet") is not { } dotnet)
         {
             return new RuntimeInfo("dotnet", ".NET", null, null);
         }

@@ -135,6 +135,44 @@ public sealed class VfsRouter
         return _executor.RunAsync(ct => provider.OpenWriteAsync(path, overwrite, ct).AsTask(), cancellationToken);
     }
 
+    /// <summary>
+    /// Starts writing a file so that, where the provider can (<see cref="IVfsStagedWriter"/>), an existing target stays
+    /// as it was until <see cref="VfsStagedWrite.CommitAsync"/>. Other providers write straight into the target
+    /// (<see cref="VfsStagedWrite.IsAtomic"/> is <c>false</c>).
+    /// </summary>
+    public async Task<VfsStagedWrite> BeginWriteAsync(string path, bool overwrite, CancellationToken cancellationToken)
+    {
+        var provider = Resolve(path);
+        cancellationToken.ThrowIfCancellationRequested();
+        var opening = Task.Run(() => BeginWriteAsync(provider, path, overwrite, cancellationToken), CancellationToken.None);
+        try
+        {
+            return await _executor.RunAsync(_ => opening, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _ = GiveUpAsync(opening); // Detached while opening: nobody else would close the stream and drop the staging file.
+            throw;
+        }
+    }
+
+    private static async Task<VfsStagedWrite> BeginWriteAsync(IVfsProviderPlugin provider, string path, bool overwrite, CancellationToken cancellationToken) =>
+        provider is IVfsStagedWriter writer
+            ? await writer.BeginWriteAsync(path, overwrite, cancellationToken).ConfigureAwait(false)
+            : new DirectWrite(await provider.OpenWriteAsync(path, overwrite, cancellationToken).ConfigureAwait(false));
+
+    private static async Task GiveUpAsync(Task<VfsStagedWrite> opening)
+    {
+        try
+        {
+            await (await opening.ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // It never opened, or closing failed; the caller already has the reason.
+        }
+    }
+
     public Task CreateDirectoryAsync(string path, CancellationToken cancellationToken)
     {
         var provider = Resolve(path);

@@ -23,7 +23,7 @@ public static class C4kWriter
     /// <summary><c>mail.c4k</c>, then <c>mail 2.c4k</c>, <c>mail 3.c4k</c>…; illegal characters are dropped.</summary>
     public static string UniqueFileName(string baseName, Func<string, bool> exists)
     {
-        var clean = new string([.. baseName.Where(c => !Path.GetInvalidFileNameChars().Contains(c))]).Trim();
+        var clean = new string([.. baseName.Where(c => !IsIllegalFileNameChar(c))]).Trim();
         if (clean.Length == 0)
         {
             clean = "folder";
@@ -37,6 +37,10 @@ public static class C4kWriter
 
         return name;
     }
+
+    private static bool IsIllegalFileNameChar(char c) =>
+        c < 32 || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*'
+        || Path.GetInvalidFileNameChars().Contains(c);
 
     public static string Create(JsonObject item)
     {

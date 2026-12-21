@@ -8,8 +8,8 @@ public delegate ValueTask ArchivePacker(Stream output, IReadOnlyList<ArchiveInpu
 
 /// <summary>
 /// Packs files and folders from any VFS into a new archive on any writable VFS (Alt+F5). Folders are walked through
-/// the router; entries keep their paths relative to the packed items. A cancelled or failed job removes the partial
-/// archive.
+/// the router; entries keep their paths relative to the packed items. A cancelled or failed job leaves no
+/// partial archive, and never touches a file that was already there.
 /// </summary>
 public sealed class VfsPackJob(VfsRouter router, ArchivePacker packer, IReadOnlyList<VfsEntry> sources, string archivePath) : IJob
 {
@@ -50,21 +50,23 @@ public sealed class VfsPackJob(VfsRouter router, ArchivePacker packer, IReadOnly
             async ct => await router.OpenReadAsync(f.Entry.Path, ct).ConfigureAwait(false),
             f.Entry.LastWriteTime == default ? null : f.Entry.LastWriteTime)).ToList();
 
-        var completed = false;
+        var partial = false;
         try
         {
-            await using (var output = await router.OpenWriteAsync(archivePath, overwrite: false, cancellationToken).ConfigureAwait(false))
+            await using (var output = await router.BeginWriteAsync(archivePath, overwrite: false, cancellationToken).ConfigureAwait(false))
             {
-                await packer(output, inputs, new SynchronousProgress(done => progress.Report(new JobMetrics(done, total, 0, files.Count, Path.GetFileName(archivePath)))), cancellationToken)
+                partial = !output.IsAtomic; // Only now is the file ours to remove: a refused open means it was already there.
+                await packer(output.Stream, inputs, new SynchronousProgress(done => progress.Report(new JobMetrics(done, total, 0, files.Count, Path.GetFileName(archivePath)))), cancellationToken)
                     .ConfigureAwait(false);
+                await output.CommitAsync(cancellationToken).ConfigureAwait(false);
+                partial = false;
             }
 
             progress.Report(new JobMetrics(total, total, files.Count, files.Count));
-            completed = true;
         }
         finally
         {
-            if (!completed)
+            if (partial)
             {
                 try
                 {
@@ -72,7 +74,7 @@ public sealed class VfsPackJob(VfsRouter router, ArchivePacker packer, IReadOnly
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
                 {
-                    // The archive may not have been created at all.
+                    // Best effort; the packing error is what gets reported.
                 }
             }
         }

@@ -18,22 +18,41 @@ public static class ProcessRunner
 
         if (request.Elevated)
         {
-            // Elevation needs ShellExecute ("runas"), which cannot redirect output: the program gets its own window.
-            var elevated = new ProcessStartInfo(request.FileName) { UseShellExecute = true, Verb = "runas", WorkingDirectory = directory };
-            foreach (var argument in request.Arguments)
+            if (OperatingSystem.IsWindows())
             {
-                elevated.ArgumentList.Add(argument);
+                // Elevation needs ShellExecute ("runas"), which cannot redirect output: the program gets its own window.
+                var elevated = new ProcessStartInfo(request.FileName) { UseShellExecute = true, Verb = "runas", WorkingDirectory = directory };
+                foreach (var argument in request.Arguments)
+                {
+                    elevated.ArgumentList.Add(argument);
+                }
+
+                try
+                {
+                    using var elevatedProcess = Process.Start(elevated);
+                    return new ProcessRunResult(0, Loc.T("(uruchomiono jako administrator w osobnym oknie)"), string.Empty);
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                {
+                    throw new OperationCanceledException(Loc.T("Anulowano podniesienie uprawnień."), ex);
+                }
             }
 
-            try
+            var pkexec = Tools.ExternalToolsService.ResolveExecutable("pkexec");
+            if (pkexec is null)
             {
-                using var _ = Process.Start(elevated);
-                return new ProcessRunResult(0, Loc.T("(uruchomiono jako administrator w osobnym oknie)"), string.Empty);
+                throw new PlatformNotSupportedException(Loc.T("Podniesienie uprawnień wymaga pkexec."));
             }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+
+            var unixElevated = new ProcessStartInfo(pkexec) { UseShellExecute = false, WorkingDirectory = directory };
+            unixElevated.ArgumentList.Add(request.FileName);
+            foreach (var argument in request.Arguments)
             {
-                throw new OperationCanceledException(Loc.T("Anulowano podniesienie uprawnień."), ex);
+                unixElevated.ArgumentList.Add(argument);
             }
+
+            using var unixProcess = Process.Start(unixElevated);
+            return new ProcessRunResult(0, Loc.T("(uruchomiono jako administrator w osobnym oknie)"), string.Empty);
         }
 
         var info = new ProcessStartInfo(request.FileName)

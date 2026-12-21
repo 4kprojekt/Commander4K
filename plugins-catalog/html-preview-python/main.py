@@ -118,7 +118,11 @@ def _size(count):
 
 def _browser_target(path):
     """file:// address of a page on a disk or share, for the app's browser panel."""
-    return pathlib.PureWindowsPath(path).as_uri() if re.match(r"^([A-Za-z]:\\|\\\\)", path) else path
+    if re.match(r"^([A-Za-z]:\\|\\\\)", path):
+        return pathlib.PureWindowsPath(path).as_uri()
+    if path.startswith("/"):
+        return pathlib.PurePosixPath(path).as_uri()
+    return path
 
 
 def _cell(text):

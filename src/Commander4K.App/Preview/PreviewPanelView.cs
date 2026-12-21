@@ -1038,6 +1038,8 @@ public sealed class PreviewPanelView : ModeViewBase, IPanelModeView
 
     private Control SftpConnectionView(SftpConnectionPreview preview)
     {
+        var savedIndex = _app.FindSavedConnectionIndex(preview.Path);
+        var saved = savedIndex >= 0 ? _app.Settings.Connections[savedIndex] : null;
         var stack = new StackPanel { Margin = new Thickness(16), Spacing = 10 };
         stack.Children.Add(new TextBlock
         {
@@ -1048,10 +1050,28 @@ public sealed class PreviewPanelView : ModeViewBase, IPanelModeView
         });
         stack.Children.Add(new TextBlock
         {
-            Text = Loc.T("Skonfiguruj użytkownika i sposób logowania. Przy pierwszym połączeniu aplikacja poprosi o sprawdzenie klucza hosta SSH."),
+            Text = saved is not null
+                ? saved.Path + (saved.KeyFile is { Length: > 0 } key ? $"\n{key}" : string.Empty)
+                : Loc.T("Skonfiguruj użytkownika i sposób logowania. Przy pierwszym połączeniu aplikacja poprosi o sprawdzenie klucza hosta SSH."),
             Foreground = _brushes.MutedForeground,
             TextWrapping = TextWrapping.Wrap,
         });
+
+        var buttons = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
+        if (saved is not null)
+        {
+            var open = new Button
+            {
+                Content = Loc.T("Otwórz"),
+                Padding = new Thickness(12, 6),
+            };
+            open.Click += async (_, _) =>
+            {
+                _source.CloseMode();
+                await _source.ActiveTab.NavigateAsync(saved.Path);
+            };
+            buttons.Children.Add(open);
+        }
 
         var configure = new Button
         {
@@ -1067,7 +1087,8 @@ public sealed class PreviewPanelView : ModeViewBase, IPanelModeView
                 await action(preview.Path);
             }
         };
-        stack.Children.Add(configure);
+        buttons.Children.Add(configure);
+        stack.Children.Add(buttons);
         return Scroll(stack);
     }
 

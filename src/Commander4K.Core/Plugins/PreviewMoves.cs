@@ -13,7 +13,7 @@ public static class PreviewMoves
 
     public static bool IsAcceptable(string fromPath, string toPath)
     {
-        if (string.IsNullOrEmpty(fromPath) || string.IsNullOrEmpty(toPath) || toPath.EndsWith(Path.DirectorySeparatorChar) || toPath.EndsWith(Path.AltDirectorySeparatorChar))
+        if (string.IsNullOrEmpty(fromPath) || string.IsNullOrEmpty(toPath) || toPath.EndsWith('\\') || toPath.EndsWith('/'))
         {
             return false;
         }
@@ -26,13 +26,19 @@ public static class PreviewMoves
 
         if (scheme == VfsPath.FileScheme)
         {
-            if (!Path.IsPathFullyQualified(toPath) || !Path.IsPathFullyQualified(fromPath))
+            if (IsPosixAbsolute(fromPath) && IsPosixAbsolute(toPath))
+            {
+                // POSIX paths are already rooted with '/'; keep as-is.
+            }
+            else if (IsWindowsFilePath(fromPath) && IsWindowsFilePath(toPath))
+            {
+                fromPath = fromPath.Replace('/', '\\');
+                toPath = toPath.Replace('/', '\\');
+            }
+            else
             {
                 return false;
             }
-
-            fromPath = Path.GetFullPath(fromPath);
-            toPath = Path.GetFullPath(toPath);
         }
 
         var to = Segments(toPath);
@@ -50,10 +56,18 @@ public static class PreviewMoves
         // A message in a month folder (Odebrane\2026\11\x.eml) counts from its mail folder, as if it lay directly in it.
         var levels = from.Count >= 3 && IsDigits(from[^2], 2) && IsDigits(from[^3], 4) ? Levels + 2 : Levels;
         var root = from.Take(Math.Max(1, from.Count - levels)).ToList();
-        return to.Count > root.Count && root.Zip(to).All(p => string.Equals(p.First, p.Second, StringComparison.OrdinalIgnoreCase));
+        var comparison = scheme == VfsPath.FileScheme && IsPosixAbsolute(fromPath)
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
+        return to.Count > root.Count && root.Zip(to).All(p => string.Equals(p.First, p.Second, comparison));
     }
+
+    private static bool IsPosixAbsolute(string path) => !OperatingSystem.IsWindows() && path.StartsWith('/');
+
+    private static bool IsWindowsFilePath(string path) =>
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/';
 
     private static bool IsDigits(string segment, int length) => segment.Length == length && segment.All(char.IsAsciiDigit);
 
-    private static List<string> Segments(string path) => [.. path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)];
+    private static List<string> Segments(string path) => [.. path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)];
 }

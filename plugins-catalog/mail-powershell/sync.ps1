@@ -28,7 +28,11 @@ $script:MailUidPattern = '\[uid (\d+)\]\.eml$'
 
 # ---- small helpers ----
 
-function Join-MailPath([string] $Base, [string] $Child) { $Base.TrimEnd('\', '/') + '\' + $Child }
+# State keeps backslash-separated relative paths across platforms.
+function Join-MailPath([string] $Base, [string] $Child) {
+    if ($IsWindows) { return $Base.TrimEnd('\', '/') + '\' + $Child }
+    $Base.TrimEnd('/') + '/' + $Child.Replace('\', '/')
+}
 
 function Get-MailLeaf([string] $Path) { ($Path.TrimEnd('\', '/') -split '[\\/]')[-1] }
 
@@ -260,18 +264,18 @@ function Get-MailLock([string] $Folder) {
 
 function Test-MailLockedElsewhere([string] $Folder) {
     $lock = Get-MailLock $Folder
-    if ($null -eq $lock -or [string] $lock['machine'] -ieq $env:COMPUTERNAME) { return $false }
+    if ($null -eq $lock -or [string] $lock['machine'] -ieq [Environment]::MachineName) { return $false }
     $last = Get-MailInstant $lock['lastTick']
     $null -ne $last -and ((Get-MailNow) - $last).TotalMinutes -lt $script:MailLockMinutes
 }
 
 function Test-MailLockOwned([string] $Folder) {
     $lock = Get-MailLock $Folder
-    $null -ne $lock -and [string] $lock['machine'] -ieq $env:COMPUTERNAME
+    $null -ne $lock -and [string] $lock['machine'] -ieq [Environment]::MachineName
 }
 
 function Write-MailLock([string] $Folder) {
-    $lock = @{ machine = $env:COMPUTERNAME; lastTick = (Get-MailNow).ToString('o', [Globalization.CultureInfo]::InvariantCulture) }
+    $lock = @{ machine = [Environment]::MachineName; lastTick = (Get-MailNow).ToString('o', [Globalization.CultureInfo]::InvariantCulture) }
     Set-C4KText (Join-MailPath (Join-MailPath $Folder '.mail') 'lock') ($lock | ConvertTo-Json -Compress)
 }
 

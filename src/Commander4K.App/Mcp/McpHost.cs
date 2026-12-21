@@ -75,7 +75,7 @@ public sealed class McpHost : IAsyncDisposable
             .Append(host.Config.ConfigDirectory)
             .Append(Path.Combine(host.DataDirectory, "data"))
             .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase),
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal),
     ];
 
     /// <summary>One line for the badge's tooltip, the connect window and the Claude Code dialog.</summary>

@@ -76,20 +76,27 @@ public static class PluginAuthoring
             throw new InvalidOperationException($"The files are larger than {limits.MaxTotalBytes / (1024 * 1024)} MB in total.");
         }
 
-        var manifestFile = files.FirstOrDefault(f => string.Equals(Normalize(f.Path), ManifestReader.FileName, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException("There is no plugin.json in the plugin folder's root.");
+        // "Plugin.json" works on Windows only: the manifest is always written under the name the app looks for.
+        files = [.. files.Select(f => f with { Path = Normalize(f.Path) })
+            .Select(f => string.Equals(f.Path, ManifestReader.FileName, StringComparison.OrdinalIgnoreCase) ? f with { Path = ManifestReader.FileName } : f)];
+        switch (files.Count(f => f.Path == ManifestReader.FileName))
+        {
+            case 0:
+                throw new InvalidOperationException("There is no plugin.json in the plugin folder's root.");
+            case > 1:
+                throw new InvalidOperationException("There is more than one plugin.json in the plugin folder's root.");
+        }
 
         var staging = Path.Combine(Path.GetTempPath(), "c4k-plugin-" + Guid.NewGuid().ToString("N"));
         try
         {
             Directory.CreateDirectory(staging);
-            File.WriteAllText(Path.Combine(staging, ManifestReader.FileName), manifestFile.Content);
             foreach (var file in files)
             {
-                WriteFile(Path.Combine(staging, Normalize(file.Path)), file);
+                WriteFile(Path.Combine(staging, file.Path), file);
             }
 
-            var result = new List<GeneratedFile>(files.Select(f => f with { Path = Normalize(f.Path) }));
+            var result = new List<GeneratedFile>(files);
             var discovered = ManifestReader.Read(staging);
             if (discovered.Manifest is { Runtime.Type: { } runtime } && SdkClients.TryGetValue(runtime, out var client)
                 && !result.Any(f => string.Equals(f.Path, client, StringComparison.OrdinalIgnoreCase))
@@ -121,109 +128,96 @@ public static class PluginAuthoring
         }
     }
 
-    /// <summary>Writes the draft; an existing folder of the same plugin is replaced only with <paramref name="overwrite"/>.</summary>
-    public static void Install(PluginDraft draft, bool overwrite)
-    {
-        if (draft.TargetExists && !overwrite)
-        {
-            throw new InvalidOperationException($"\"{draft.TargetFolder}\" already exists.");
-        }
+    /// <summary>
+    /// Writes the draft; an existing folder of the same plugin is replaced only with <paramref name="overwrite"/>. When it
+    /// fails, the installed version is still there (see <see cref="PluginFolderSwap"/>).
+    /// </summary>
+    public static void Install(PluginDraft draft, bool overwrite) => Install(draft, overwrite, PluginFolderOperations.Default);
 
-        RemoveLeftovers(draft.TargetFolder);
-        var temporary = draft.TargetFolder + TemporarySuffix + Guid.NewGuid().ToString("N")[..8];
-        foreach (var file in draft.Files)
+    internal static void Install(PluginDraft draft, bool overwrite, PluginFolderOperations operations) =>
+        PluginFolderSwap.Replace(draft.TargetFolder, overwrite, folder =>
         {
-            WriteFile(Path.Combine(temporary, file.Path), file);
-        }
-
-        // Windows briefly keeps freshly written files (Defender, the indexer) and a just-stopped plugin's folder
-        // open: renaming then fails with "access denied". Retry, and copy as a last resort.
-        Retry(() =>
-        {
-            if (Directory.Exists(draft.TargetFolder))
+            foreach (var file in draft.Files)
             {
-                Directory.Delete(draft.TargetFolder, recursive: true);
+                WriteFile(Path.Combine(folder, file.Path), file);
             }
-        });
-        try
+
+            // Checked on what was really written, while the installed version is still in its place.
+            var written = ManifestReader.Read(folder);
+            if (!written.IsValid || written.Manifest!.Id != draft.Manifest.Id)
+            {
+                throw new InvalidOperationException("The written files are not a valid plugin: " + string.Join(" ", written.Errors));
+            }
+        }, operations);
+
+    /// <summary>
+    /// Installs over any earlier version once the user agreed. New code never inherits a consent; when the install fails,
+    /// the old code is still the installed one and keeps the consent it had. The version check, the files and the consent
+    /// change under one lock: another install of the plugin comes before all of it or after all of it.
+    /// </summary>
+    /// <param name="approve">The user's answer is also the consent to this draft's permissions.</param>
+    /// <param name="noDowngradeIn">The plugin folders to check for a newer installed version (it may have arrived while
+    /// the dialog was open); <c>null</c> = any version may be replaced.</param>
+    /// <returns>Whether the installed code has the user's consent.</returns>
+    /// <exception cref="InvalidOperationException">A newer version is installed.</exception>
+    public static bool InstallWithConsent(PluginDraft draft, PluginApprovalStore approvals, bool approve, IReadOnlyList<string>? noDowngradeIn) =>
+        InstallWithConsent(draft, approvals, approve, noDowngradeIn, PluginFolderOperations.Default);
+
+    internal static bool InstallWithConsent(PluginDraft draft, PluginApprovalStore approvals, bool approve, IReadOnlyList<string>? noDowngradeIn, PluginFolderOperations operations)
+    {
+        var manifest = draft.Manifest;
+        lock (PluginFolderSwap.Gate)
         {
-            Retry(() => Directory.Move(temporary, draft.TargetFolder));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            CopyTree(temporary, draft.TargetFolder);
+            if (noDowngradeIn is not null
+                && PluginCatalogService.DowngradeRefusal(manifest.Id, manifest.Name, manifest.Version, ManifestReader.Discover(noDowngradeIn)) is { } refusal)
+            {
+                throw new InvalidOperationException(refusal);
+            }
+
+            var before = approvals.Get(manifest.Id);
+            var suspended = approvals.Disable(manifest.Id);
             try
             {
-                Directory.Delete(temporary, recursive: true);
+                Install(draft, overwrite: true, operations);
             }
-            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            catch when (before is not null && suspended is not null)
             {
-                // A leftover ".new-…" folder sits in plugins/ too: without its manifest it is never loaded as a second copy.
                 try
                 {
-                    Retry(() => File.Delete(Path.Combine(temporary, ManifestReader.FileName)));
+                    approvals.Restore(manifest.Id, before, suspended);
                 }
-                catch (Exception manifest) when (manifest is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (IsFileError(ex))
                 {
+                    // The install's own failure is the one to report; at worst the user approves the old version again.
                 }
+
+                throw;
             }
-        }
-    }
 
-    private const string TemporarySuffix = ".new-";
+            if (!approve)
+            {
+                // An answer given meanwhile (plugin manager, MCP) was about the code that has just been replaced.
+                if (approvals.Get(manifest.Id) is { Enabled: true })
+                {
+                    approvals.Disable(manifest.Id);
+                }
 
-    /// <summary>A folder an install writes into before it becomes the plugin's folder.</summary>
-    public static bool IsTemporaryFolder(string folder) =>
-        Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)).Contains(TemporarySuffix, StringComparison.OrdinalIgnoreCase);
+                return false;
+            }
 
-    /// <summary>Temporary folders that an earlier, interrupted install of the same plugin left behind.</summary>
-    private static void RemoveLeftovers(string target)
-    {
-        var parent = Path.GetDirectoryName(target);
-        if (parent is null || !Directory.Exists(parent))
-        {
-            return;
-        }
-
-        foreach (var leftover in Directory.EnumerateDirectories(parent, Path.GetFileName(target) + TemporarySuffix + "*"))
-        {
             try
             {
-                Directory.Delete(leftover, recursive: true);
+                approvals.Approve(manifest);
+                return true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (IsFileError(ex))
             {
-                // Still held by something; Discover skips it anyway, the next install tries again.
+                return false; // Installed, but the consent could not be saved: it waits in the plugin manager.
             }
         }
     }
 
-    /// <summary>Up to 8 attempts over about 3 s for file operations that fail only while something else holds the files.</summary>
-    private static void Retry(Action action)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                action();
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 8)
-            {
-                Thread.Sleep(100 * attempt);
-            }
-        }
-    }
-
-    private static void CopyTree(string source, string target)
-    {
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-        {
-            var destination = Path.Combine(target, Path.GetRelativePath(source, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            Retry(() => File.Copy(file, destination, overwrite: true));
-        }
-    }
+    private static bool IsFileError(Exception ex) => ex is IOException or UnauthorizedAccessException;
 
     private static void WriteFile(string path, GeneratedFile file)
     {

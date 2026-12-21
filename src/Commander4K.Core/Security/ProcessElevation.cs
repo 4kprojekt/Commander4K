@@ -7,6 +7,11 @@ public static class ProcessElevation
 {
     private static readonly Lazy<bool> Lazy = new(() =>
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Environment.IsPrivilegedProcess;
+        }
+
         try
         {
             using var identity = WindowsIdentity.GetCurrent();

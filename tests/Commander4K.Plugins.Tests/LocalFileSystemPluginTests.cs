@@ -19,15 +19,19 @@ public sealed class LocalFileSystemPluginTests : IDisposable
     {
         File.WriteAllBytes(Path.Combine(_root, "a.bin"), new byte[42]);
         Directory.CreateDirectory(Path.Combine(_root, "sub"));
-        var hidden = Path.Combine(_root, "secret.txt");
+        var hiddenName = OperatingSystem.IsWindows() ? "secret.txt" : ".secret.txt";
+        var hidden = Path.Combine(_root, hiddenName);
         File.WriteAllText(hidden, "x");
-        File.SetAttributes(hidden, FileAttributes.Hidden);
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetAttributes(hidden, FileAttributes.Hidden);
+        }
 
         var entries = await ListAsync(_root);
 
         Assert.Equal(42, entries.Single(e => e.Name == "a.bin").Size);
         Assert.Equal(VfsEntryKind.Directory, entries.Single(e => e.Name == "sub").Kind);
-        Assert.True(entries.Single(e => e.Name == "secret.txt").Flags.HasFlag(VfsEntryFlags.Hidden));
+        Assert.True(entries.Single(e => e.Name == hiddenName).Flags.HasFlag(VfsEntryFlags.Hidden));
     }
 
     [Fact]
@@ -35,21 +39,48 @@ public sealed class LocalFileSystemPluginTests : IDisposable
     {
         var drives = await ListAsync(LocalFileSystemPlugin.RootPath);
 
-        Assert.Contains(drives, d => d.Kind == VfsEntryKind.Drive && d.Path.Equals(@"C:\", StringComparison.OrdinalIgnoreCase));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(drives, d => d.Kind == VfsEntryKind.Drive && d.Path.Equals(@"C:\", StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            Assert.Contains(drives, d => d.Kind == VfsEntryKind.Drive && d.Path == "/");
+        }
     }
 
-    [Theory]
-    [InlineData(@"C:\Windows\System32", @"C:\Windows")]
-    [InlineData(@"C:\Windows\", @"C:\")]
-    [InlineData(@"C:\", LocalFileSystemPlugin.RootPath)]
-    [InlineData("C:", LocalFileSystemPlugin.RootPath)]
-    [InlineData(LocalFileSystemPlugin.RootPath, null)]
-    public void Parent_paths_walk_up_to_drive_list(string path, string? expected) =>
-        Assert.Equal(expected, _plugin.GetParentPath(path));
+    [Fact]
+    public void Parent_paths_walk_up_to_drive_list()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(@"C:\Windows", _plugin.GetParentPath(@"C:\Windows\System32"));
+            Assert.Equal(@"C:\", _plugin.GetParentPath(@"C:\Windows\"));
+            Assert.Equal(LocalFileSystemPlugin.RootPath, _plugin.GetParentPath(@"C:\"));
+            Assert.Equal(LocalFileSystemPlugin.RootPath, _plugin.GetParentPath("C:"));
+        }
+        else
+        {
+            Assert.Equal("/usr", _plugin.GetParentPath("/usr/bin"));
+            Assert.Equal("/", _plugin.GetParentPath("/usr/"));
+            Assert.Equal(LocalFileSystemPlugin.RootPath, _plugin.GetParentPath("/"));
+        }
+
+        Assert.Null(_plugin.GetParentPath(LocalFileSystemPlugin.RootPath));
+    }
 
     [Fact]
-    public void File_uri_is_translated() =>
-        Assert.Equal(@"C:\Users\x", LocalFileSystemPlugin.ToLocalPath("file:///C:/Users/x"));
+    public void File_uri_is_translated()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(@"C:\Users\x", LocalFileSystemPlugin.ToLocalPath("file:///C:/Users/x"));
+        }
+        else
+        {
+            Assert.Equal("/home/x", LocalFileSystemPlugin.ToLocalPath("file:///home/x"));
+        }
+    }
 
     [Fact]
     public async Task Missing_directory_surfaces_error_instead_of_empty_listing() =>
@@ -94,19 +125,46 @@ public sealed class LocalFileSystemPluginTests : IDisposable
     [Fact]
     public async Task Directory_size_counts_unreadable_folders_without_throwing()
     {
+        Assert.SkipWhen(!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess, "Unix root bypasses chmod 000 directory permissions");
+
         // Under a debugger every thrown exception suspends the whole process; C:\Windows has thousands of these.
         var locked = Path.Combine(_root, "locked");
         Directory.CreateDirectory(locked);
         File.WriteAllBytes(Path.Combine(locked, "hidden.bin"), new byte[500]);
         File.WriteAllBytes(Path.Combine(_root, "open.bin"), new byte[10]);
-        var deny = new System.Security.AccessControl.FileSystemAccessRule(
-            System.Security.Principal.WindowsIdentity.GetCurrent().User!,
-            System.Security.AccessControl.FileSystemRights.ListDirectory,
-            System.Security.AccessControl.AccessControlType.Deny);
-        var directory = new DirectoryInfo(locked);
-        var security = directory.GetAccessControl();
-        security.AddAccessRule(deny);
-        directory.SetAccessControl(security);
+
+        Action restorePermissions;
+        if (OperatingSystem.IsWindows())
+        {
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.AccessControlType.Deny);
+            var directory = new DirectoryInfo(locked);
+            var security = directory.GetAccessControl();
+            security.AddAccessRule(deny);
+            directory.SetAccessControl(security);
+            restorePermissions = () =>
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    security.RemoveAccessRule(deny);
+                    directory.SetAccessControl(security); // Dispose deletes the folder.
+                }
+            };
+        }
+        else
+        {
+            var originalMode = File.GetUnixFileMode(locked);
+            File.SetUnixFileMode(locked, UnixFileMode.None);
+            restorePermissions = () =>
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(locked, originalMode);
+                }
+            };
+        }
 
         var thrown = 0;
         void OnFirstChance(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
@@ -130,8 +188,7 @@ public sealed class LocalFileSystemPluginTests : IDisposable
         finally
         {
             AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
-            security.RemoveAccessRule(deny);
-            directory.SetAccessControl(security); // Dispose deletes the folder.
+            restorePermissions();
         }
     }
 

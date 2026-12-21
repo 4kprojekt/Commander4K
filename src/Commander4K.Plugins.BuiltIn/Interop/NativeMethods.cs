@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
 namespace Commander4K.Plugins.BuiltIn.Interop;
 
@@ -6,6 +7,7 @@ namespace Commander4K.Plugins.BuiltIn.Interop;
 /// Win32 networking APIs via source-generated <see cref="LibraryImportAttribute"/> marshalling. Only pointer-sized
 /// (<c>nint</c>) and fixed-width fields are used, so the same layouts are valid on x64 and ARM64.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal static partial class NativeMethods
 {
     public const int NerrSuccess = 0;

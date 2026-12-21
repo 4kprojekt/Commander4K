@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
+using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
 using Commander4K.Core.Localization;
@@ -49,11 +50,12 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
             new CardValue(Loc.T("Czas pracy"), Loc.T("{0} d {1} h {2} min", uptime.Days, uptime.Hours, uptime.Minutes)),
             new CardProgress(Loc.T("Pamięć"), used, Loc.T("{0} z {1}", Bytes(memory.MemoryLoadBytes), Bytes(total))),
         };
-        var systemRoot = Path.GetPathRoot(Environment.SystemDirectory);
+        var systemRoot = System.OperatingSystem.IsWindows() ? Path.GetPathRoot(Environment.SystemDirectory) : "/";
         if (info.Drives.FirstOrDefault(d => string.Equals(d.Name, systemRoot, StringComparison.OrdinalIgnoreCase)) is { TotalBytes: > 0 } drive)
         {
             var free = drive.FreeBytes ?? 0;
-            items.Add(new CardProgress(drive.Name.TrimEnd('\\'), Math.Clamp((double)(drive.TotalBytes.Value - free) / drive.TotalBytes.Value, 0, 1),
+            var driveLabel = drive.Name == "/" ? "/" : drive.Name.TrimEnd('\\', '/');
+            items.Add(new CardProgress(driveLabel, Math.Clamp((double)(drive.TotalBytes.Value - free) / drive.TotalBytes.Value, 0, 1),
                 Loc.T("{0} wolne z {1}", Bytes(free), Bytes(drive.TotalBytes.Value))));
         }
 
@@ -113,7 +115,7 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
                     {
                         items = collect();
                     }
-                    catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or COMException or IOException or InvalidOperationException)
+                    catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or COMException or IOException or InvalidOperationException or PlatformNotSupportedException)
                     {
                         items = [new(Loc.T("Błąd"), ex.Message)];
                     }
@@ -182,6 +184,19 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> OperatingSystem()
     {
         var items = new List<KeyValuePair<string, string>>();
+        if (!System.OperatingSystem.IsWindows())
+        {
+            var osRelease = ReadKeyValues("/etc/os-release");
+            Add(items, Loc.T("Nazwa"), osRelease.GetValueOrDefault("PRETTY_NAME") ?? RuntimeInformation.OSDescription);
+            Add(items, Loc.T("Wersja"), osRelease.GetValueOrDefault("VERSION_ID") ?? Environment.OSVersion.Version.ToString());
+            Add(items, Loc.T("Architektura"), RuntimeInformation.OSArchitecture);
+            Add(items, Loc.T("Język / region"), $"{CultureInfo.InstalledUICulture.DisplayName} / {RegionInfo.CurrentRegion.DisplayName}");
+            var uptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+            Add(items, Loc.T("Czas pracy"), FormatDuration(uptime));
+            Add(items, Loc.T("Strefa czasowa"), TimeZoneInfo.Local.DisplayName);
+            return items;
+        }
+
         foreach (var os in Query("SELECT * FROM Win32_OperatingSystem"))
         {
             Add(items, Loc.T("Nazwa"), os["Caption"]);
@@ -206,8 +221,17 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
         var items = new List<KeyValuePair<string, string>>
         {
             new(Loc.T("Nazwa komputera"), Environment.MachineName),
-            new(Loc.T("Użytkownik"), $@"{Environment.UserDomainName}\{Environment.UserName}"),
+            new(Loc.T("Użytkownik"), System.OperatingSystem.IsWindows() ? $@"{Environment.UserDomainName}\{Environment.UserName}" : Environment.UserName),
         };
+        if (!System.OperatingSystem.IsWindows())
+        {
+            Add(items, Loc.T("Producent"), ReadTrimmed("/sys/class/dmi/id/sys_vendor"));
+            Add(items, "Model", ReadTrimmed("/sys/class/dmi/id/product_name"));
+            Add(items, "BIOS / UEFI", $"{ReadTrimmed("/sys/class/dmi/id/bios_vendor")} {ReadTrimmed("/sys/class/dmi/id/bios_version")}".Trim());
+            Add(items, Loc.T("Płyta główna"), $"{ReadTrimmed("/sys/class/dmi/id/board_vendor")} {ReadTrimmed("/sys/class/dmi/id/board_name")}".Trim());
+            return items;
+        }
+
         foreach (var cs in Query("SELECT * FROM Win32_ComputerSystem"))
         {
             Add(items, Loc.T("Producent"), cs["Manufacturer"]);
@@ -234,13 +258,22 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> Processor()
     {
         var items = new List<KeyValuePair<string, string>>();
-        foreach (var cpu in Query("SELECT * FROM Win32_Processor"))
+        if (System.OperatingSystem.IsWindows())
         {
-            Add(items, "Model", (cpu["Name"] as string)?.Trim());
-            Add(items, Loc.T("Rdzenie / wątki"), $"{cpu["NumberOfCores"]} / {cpu["NumberOfLogicalProcessors"]}");
-            Add(items, Loc.T("Taktowanie maks."), $"{cpu["MaxClockSpeed"]} MHz");
-            Add(items, Loc.T("Cache L2 / L3"), $"{cpu["L2CacheSize"]} KB / {cpu["L3CacheSize"]} KB");
-            Add(items, Loc.T("Wirtualizacja w firmware"), YesNo(cpu["VirtualizationFirmwareEnabled"]));
+            foreach (var cpu in Query("SELECT * FROM Win32_Processor"))
+            {
+                Add(items, "Model", (cpu["Name"] as string)?.Trim());
+                Add(items, Loc.T("Rdzenie / wątki"), $"{cpu["NumberOfCores"]} / {cpu["NumberOfLogicalProcessors"]}");
+                Add(items, Loc.T("Taktowanie maks."), $"{cpu["MaxClockSpeed"]} MHz");
+                Add(items, Loc.T("Cache L2 / L3"), $"{cpu["L2CacheSize"]} KB / {cpu["L3CacheSize"]} KB");
+                Add(items, Loc.T("Wirtualizacja w firmware"), YesNo(cpu["VirtualizationFirmwareEnabled"]));
+            }
+        }
+        else if (System.OperatingSystem.IsLinux() && File.Exists("/proc/cpuinfo"))
+        {
+            var model = ReadProcField("/proc/cpuinfo", "model name") ?? ReadProcField("/proc/cpuinfo", "Hardware");
+            Add(items, "Model", model);
+            Add(items, Loc.T("Rdzenie / wątki"), Environment.ProcessorCount);
         }
 
         Add(items, Loc.T("Architektura procesu"), RuntimeInformation.ProcessArchitecture);
@@ -261,6 +294,25 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> Memory()
     {
         var items = new List<KeyValuePair<string, string>>();
+        if (!System.OperatingSystem.IsWindows())
+        {
+            if (System.OperatingSystem.IsLinux() && File.Exists("/proc/meminfo"))
+            {
+                var totalKb = ReadMemInfoKb("MemTotal");
+                var availKb = ReadMemInfoKb("MemAvailable") ?? ReadMemInfoKb("MemFree");
+                if (totalKb > 0)
+                {
+                    Add(items, Loc.T("Dostępna dla systemu"), Bytes(totalKb.Value * 1024));
+                    if (availKb is { } freeKb)
+                    {
+                        Add(items, Loc.T("Wolna"), $"{Bytes(freeKb * 1024)} ({100.0 * freeKb / totalKb.Value:0}%)");
+                    }
+                }
+            }
+
+            return items;
+        }
+
         foreach (var os in Query("SELECT TotalVisibleMemorySize, FreePhysicalMemory FROM Win32_OperatingSystem"))
         {
             var total = Convert.ToInt64(os["TotalVisibleMemorySize"], CultureInfo.InvariantCulture) * 1024;
@@ -283,6 +335,28 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> Graphics()
     {
         var items = new List<KeyValuePair<string, string>>();
+        if (!System.OperatingSystem.IsWindows())
+        {
+            if (System.OperatingSystem.IsLinux() && Directory.Exists("/sys/class/drm"))
+            {
+                foreach (var card in Directory.EnumerateDirectories("/sys/class/drm", "card[0-9]*"))
+                {
+                    if (Path.GetFileName(card).Contains('-'))
+                    {
+                        continue;
+                    }
+
+                    var uevent = ReadKeyValues(Path.Combine(card, "device", "uevent"));
+                    if (uevent.TryGetValue("DRIVER", out var driver))
+                    {
+                        Add(items, Path.GetFileName(card), $"{driver} ({uevent.GetValueOrDefault("PCI_ID")})");
+                    }
+                }
+            }
+
+            return items;
+        }
+
         foreach (var gpu in Query("SELECT * FROM Win32_VideoController"))
         {
             Add(items, gpu["Name"] as string ?? "GPU",
@@ -295,6 +369,29 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> PhysicalDisks()
     {
         var items = new List<KeyValuePair<string, string>>();
+        if (!System.OperatingSystem.IsWindows())
+        {
+            if (System.OperatingSystem.IsLinux() && Directory.Exists("/sys/block"))
+            {
+                foreach (var block in Directory.EnumerateDirectories("/sys/block"))
+                {
+                    var name = Path.GetFileName(block);
+                    if (name.StartsWith("loop", StringComparison.Ordinal) || name.StartsWith("ram", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (long.TryParse(ReadTrimmed(Path.Combine(block, "size")), CultureInfo.InvariantCulture, out var sectors) && sectors > 0)
+                    {
+                        var model = ReadTrimmed(Path.Combine(block, "device", "model"));
+                        Add(items, string.IsNullOrEmpty(model) ? name : $"{model} ({name})", Bytes(sectors * 512));
+                    }
+                }
+            }
+
+            return items;
+        }
+
         foreach (var disk in Query("SELECT * FROM Win32_DiskDrive"))
         {
             Add(items, disk["Model"] as string ?? Loc.T("Dysk"),
@@ -343,6 +440,17 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> Security()
     {
         var items = new List<KeyValuePair<string, string>>();
+        if (!System.OperatingSystem.IsWindows())
+        {
+            Add(items, Loc.T("Uruchomiono jako administrator"), YesNo(Environment.IsPrivilegedProcess));
+            if (System.OperatingSystem.IsLinux())
+            {
+                Add(items, "UEFI", YesNo(Directory.Exists("/sys/firmware/efi")));
+            }
+
+            return items;
+        }
+
         using var identity = WindowsIdentity.GetCurrent();
         Add(items, Loc.T("Uruchomiono jako administrator"), YesNo(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)));
         using (var secureBoot = WinRegistry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State"))
@@ -373,9 +481,21 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     private static List<KeyValuePair<string, string>> Battery()
     {
         var items = new List<KeyValuePair<string, string>>();
-        foreach (var battery in Query("SELECT * FROM Win32_Battery"))
+        if (System.OperatingSystem.IsWindows())
         {
-            Add(items, battery["Name"] as string ?? Loc.T("Bateria"), Loc.T("naładowanie {0}%, pozostało ok. {1} min, status {2}", battery["EstimatedChargeRemaining"], battery["EstimatedRunTime"], battery["BatteryStatus"]));
+            foreach (var battery in Query("SELECT * FROM Win32_Battery"))
+            {
+                Add(items, battery["Name"] as string ?? Loc.T("Bateria"), Loc.T("naładowanie {0}%, pozostało ok. {1} min, status {2}", battery["EstimatedChargeRemaining"], battery["EstimatedRunTime"], battery["BatteryStatus"]));
+            }
+        }
+        else if (System.OperatingSystem.IsLinux() && Directory.Exists("/sys/class/power_supply"))
+        {
+            foreach (var supply in Directory.EnumerateDirectories("/sys/class/power_supply", "BAT*"))
+            {
+                var capacity = ReadTrimmed(Path.Combine(supply, "capacity"));
+                var status = ReadTrimmed(Path.Combine(supply, "status"));
+                Add(items, Path.GetFileName(supply), $"{capacity}% ({status})");
+            }
         }
 
         if (items.Count == 0)
@@ -387,11 +507,36 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
     }
 
     private static List<KeyValuePair<string, string>> HotFixes() =>
+        System.OperatingSystem.IsWindows() ? WindowsHotFixes() : [];
+
+    [SupportedOSPlatform("windows")]
+    private static List<KeyValuePair<string, string>> WindowsHotFixes() =>
         [.. Query("SELECT HotFixID, Description, InstalledOn FROM Win32_QuickFixEngineering")
             .Select(fix => new KeyValuePair<string, string>((string)fix["HotFixID"], $"{fix["Description"]}, {fix["InstalledOn"]}"))
             .OrderByDescending(f => f.Key, StringComparer.Ordinal)];
 
-    private static List<KeyValuePair<string, string>> Startup() =>
+    private static List<KeyValuePair<string, string>> Startup()
+    {
+        if (System.OperatingSystem.IsWindows())
+        {
+            return WindowsStartup();
+        }
+
+        var items = new List<KeyValuePair<string, string>>();
+        var autostart = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "autostart");
+        if (Directory.Exists(autostart))
+        {
+            foreach (var file in Directory.EnumerateFiles(autostart, "*.desktop"))
+            {
+                items.Add(new(Path.GetFileNameWithoutExtension(file), file));
+            }
+        }
+
+        return items;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static List<KeyValuePair<string, string>> WindowsStartup() =>
         [.. Query("SELECT Name, Command, Location FROM Win32_StartupCommand")
             .Select(item => new KeyValuePair<string, string>((string)item["Name"], $"{item["Command"]}  [{item["Location"]}]"))];
 
@@ -413,11 +558,81 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
 
     // ---- helpers ----
 
+    [SupportedOSPlatform("windows")]
     private static List<ManagementBaseObject> Query(string wql, string scope = @"root\cimv2")
     {
         using var searcher = new ManagementObjectSearcher(scope, wql);
         using var results = searcher.Get();
         return [.. results.Cast<ManagementBaseObject>()];
+    }
+
+    private static Dictionary<string, string> ReadKeyValues(string path)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(path))
+        {
+            return result;
+        }
+
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                var eq = line.IndexOf('=');
+                if (eq > 0)
+                {
+                    result[line[..eq].Trim()] = line[(eq + 1)..].Trim().Trim('"');
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return result;
+    }
+
+    private static string? ReadTrimmed(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadProcField(string path, string key)
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                var colon = line.IndexOf(':');
+                if (colon > 0 && line[..colon].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return line[(colon + 1)..].Trim();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return null;
+    }
+
+    private static long? ReadMemInfoKb(string key)
+    {
+        if (ReadProcField("/proc/meminfo", key) is not { } value)
+        {
+            return null;
+        }
+
+        var parts = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 0 && long.TryParse(parts[0], CultureInfo.InvariantCulture, out var kb) ? kb : null;
     }
 
     private static void Add(List<KeyValuePair<string, string>> items, string key, object? value)
@@ -431,6 +646,7 @@ public sealed class SystemInfoPanelPlugin : IPanelCardPlugin
 
     private static string YesNo(object? value) => value is true ? Loc.T("tak") : value is false ? Loc.T("nie") : "?";
 
+    [SupportedOSPlatform("windows")]
     private static string FormatDate(object? wmiDate) =>
         wmiDate is string text && text.Length >= 8
             ? (text.Length >= 14 ? ManagementDateTimeConverter.ToDateTime(text).ToString("d", CultureInfo.CurrentCulture) : $"{text[..4]}-{text[4..6]}-{text[6..8]}")

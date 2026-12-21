@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
 namespace Commander4K.App.Shell;
 
@@ -9,6 +10,7 @@ namespace Commander4K.App.Shell;
 /// open the owner window is subclassed so submenus that draw themselves (Send to, Open with) receive their messages
 /// through <c>IContextMenu2/3</c>. Must run on the UI (STA) thread.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal static partial class ShellContextMenu
 {
     private const uint CmfNormal = 0x0, CmfExplore = 0x4, CmfExtendedVerbs = 0x100;

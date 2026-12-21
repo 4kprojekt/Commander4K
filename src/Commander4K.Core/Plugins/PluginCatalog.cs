@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Commander4K.Core.Localization;
+using Commander4K.Core.Updates;
 using Commander4K.PluginSdk;
 
 namespace Commander4K.Core.Plugins;
@@ -65,6 +66,20 @@ public sealed record PluginCatalogDocument
     public IReadOnlyList<PluginCatalogEntry> Plugins { get; init => field = value ?? []; } = [];
 }
 
+/// <summary>What installing a catalog version would do to the installed plugin.</summary>
+public enum CatalogPluginState
+{
+    NotInstalled,
+
+    /// <summary>The same version; installing again only repairs it.</summary>
+    Current,
+
+    Update,
+
+    /// <summary>The installed version is newer (a development copy, a catalog that lags behind): installing would be a downgrade.</summary>
+    InstalledIsNewer,
+}
+
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -96,6 +111,41 @@ public sealed class PluginCatalogService(HttpClient http, string cachePath)
     public event Action? Changed;
 
     public PluginCatalogEntry? Find(string id) => Plugins.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Compares a version offered by the catalog with the installed copy of the plugin (the newest one, when both plugin
+    /// folders have it) as semantic versions. An installed version that cannot be read counts as older.
+    /// </summary>
+    public static (CatalogPluginState State, DiscoveredPlugin? Installed) Compare(string pluginId, string offeredVersion, IEnumerable<DiscoveredPlugin> installed)
+    {
+        static SemanticVersion? VersionOf(DiscoveredPlugin plugin) =>
+            SemanticVersion.TryParse(plugin.Manifest?.Version, out var version) ? version : null;
+
+        var newest = installed
+            .Where(p => string.Equals(p.Manifest?.Id, pluginId, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(VersionOf)
+            .FirstOrDefault();
+        if (newest is null)
+        {
+            return (CatalogPluginState.NotInstalled, null);
+        }
+
+        if (VersionOf(newest) is not { } current)
+        {
+            return (CatalogPluginState.Update, newest);
+        }
+
+        // An offer whose version makes no sense is never announced as an update; its manifest would be refused anyway.
+        var order = SemanticVersion.TryParse(offeredVersion, out var offered) ? offered.CompareTo(current) : 0;
+        return (order > 0 ? CatalogPluginState.Update : order < 0 ? CatalogPluginState.InstalledIsNewer : CatalogPluginState.Current, newest);
+    }
+
+    /// <summary>Why the catalog must not install this version (it is older than the installed one), or <c>null</c>.</summary>
+    public static string? DowngradeRefusal(string pluginId, string name, string offeredVersion, IEnumerable<DiscoveredPlugin> installed) =>
+        Compare(pluginId, offeredVersion, installed) is (CatalogPluginState.InstalledIsNewer, { } newer)
+            ? Loc.T("Zainstalowana wersja „{0}” ({1}) jest nowsza niż w katalogu ({2}), więc nie została zastąpiona. Aby wrócić do wersji z katalogu, usuń najpierw folder {3}.",
+                name, newer.Manifest!.Version, offeredVersion, newer.Folder)
+            : null;
 
     /// <summary>Returns catalog plugins whose declared preview patterns match this file or service entry.</summary>
     public IReadOnlyList<PluginCatalogEntry> FindPreviewCandidates(VfsEntry entry, int limit = 5)

@@ -28,6 +28,7 @@ public static class WidgetCards
     {
         Clock => TimeSpan.FromSeconds(15),
         Disks => TimeSpan.FromMinutes(1),
+        FolderViewIds.Ssh => TimeSpan.FromSeconds(5),
         _ => null,
     };
 

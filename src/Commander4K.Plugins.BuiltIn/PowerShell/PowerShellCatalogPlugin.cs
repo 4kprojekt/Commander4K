@@ -244,11 +244,12 @@ public sealed partial class PowerShellCatalogPlugin(string catalogPath) : IComma
     /// <summary>PowerShell 7 when installed, otherwise the Windows PowerShell 5.1 that ships with Windows.</summary>
     internal static string FindShell()
     {
+        var fileName = OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh";
         foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                var candidate = Path.Combine(directory.Trim(), "pwsh.exe");
+                var candidate = Path.Combine(directory.Trim(), fileName);
                 if (File.Exists(candidate))
                 {
                     return candidate;
@@ -260,7 +261,9 @@ public sealed partial class PowerShellCatalogPlugin(string catalogPath) : IComma
             }
         }
 
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+        return OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")
+            : "pwsh";
     }
 
     [GeneratedRegex(@"\{(?<name>path|file|files|input:[^}]+)\}")]

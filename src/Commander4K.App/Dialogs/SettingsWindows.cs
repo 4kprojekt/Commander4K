@@ -668,7 +668,9 @@ public sealed class AboutDialog : DialogWindow<bool>
             new SelectableTextBlock().FontSize(12).Foreground(brushes.MutedForeground).Text(
                 $"Wersja {AppVersion.Display}\n" +
                 $".NET {Environment.Version} · {RuntimeInformation.ProcessArchitecture} · {RuntimeInformation.OSDescription}"),
-            Message(Loc.T("Dwupanelowy menedżer plików dla Windows 11 inspirowany Norton, Midnight i Total Commanderem.")).Margin(0, 12, 0, 6),
+            Message(OperatingSystem.IsWindows()
+                ? Loc.T("Dwupanelowy menedżer plików dla Windows 11 inspirowany Norton, Midnight i Total Commanderem.")
+                : Loc.T("Dwupanelowy menedżer plików inspirowany Norton, Midnight i Total Commanderem.")).Margin(0, 12, 0, 6),
             Message(Loc.T("Oprogramowanie open source na licencji MIT. © 2026 4Kprojekt.")),
             Ds.Notice(brushes, Loc.T("🤖 Projekt jest tworzony z pomocą sztucznej inteligencji (Claude Code). Kod generowany przez AI może zawierać błędy — zgłaszaj je na GitHubie.")),
             ButtonRow(

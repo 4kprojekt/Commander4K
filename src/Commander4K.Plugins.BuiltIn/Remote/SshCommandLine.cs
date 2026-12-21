@@ -22,14 +22,15 @@ public static class SshCommandLine
         // A host starting with '-' would be read by ssh as an option.
         // Windows Terminal splits its command line on ';': no terminal for a host, user or key file with one.
         var user = endpoint.UserName ?? (login?.UserName is { Length: > 0 } name ? name : null);
+        var keyFile = RemoteLogin.ExpandKeyPath(login?.PrivateKeyFile);
         if (endpoint.Scheme != RemoteEndpoint.Sftp || endpoint.Host.StartsWith('-')
-            || (endpoint.Host + user + login?.PrivateKeyFile).AsSpan().ContainsAny(';', '"'))
+            || (endpoint.Host + user + keyFile).AsSpan().ContainsAny(';', '"'))
         {
             return null;
         }
 
         var args = new List<string> { "-t", "-p", endpoint.Port.ToString(CultureInfo.InvariantCulture) };
-        if (login?.PrivateKeyFile is { Length: > 0 } key)
+        if (keyFile is { Length: > 0 } key)
         {
             args.Add("-i");
             args.Add(key);

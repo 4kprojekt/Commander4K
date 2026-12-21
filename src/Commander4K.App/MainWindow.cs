@@ -813,19 +813,23 @@ public sealed class MainWindow : Window
             return;
         }
 
-        int x, y;
-        if (fromKeyboard && panel.Canvas.CursorRowScreenPoint() is { } point)
+        int x = 0, y = 0;
+        if (OperatingSystem.IsWindows())
         {
-            (x, y) = (point.X, point.Y);
-        }
-        else
-        {
-            Shell.ShellContextMenu.GetCursorPos(out var cursor);
-            (x, y) = (cursor.X, cursor.Y);
+            if (fromKeyboard && panel.Canvas.CursorRowScreenPoint() is { } point)
+            {
+                (x, y) = (point.X, point.Y);
+            }
+            else
+            {
+                Shell.ShellContextMenu.GetCursorPos(out var cursor);
+                (x, y) = (cursor.X, cursor.Y);
+            }
         }
 
         var paths = entries.Select(e => e.Path).ToList();
-        var oneFolder = paths.Select(p => Path.GetDirectoryName(p.TrimEnd('\\'))).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var oneFolder = paths.Select(p => Path.GetDirectoryName(p.TrimEnd('\\', '/'))).Distinct(pathComparer).Count() == 1;
         if (OperatingSystem.IsWindows() && oneFolder && paths.All(Shell.ShellContextMenu.Supports) && TryGetPlatformHandle() is { } handle)
         {
             if (Shell.ShellContextMenu.Show(handle.Handle, paths, x, y, extendedVerbs: Browser.WebView2Host.IsKeyDown(0x10)))
@@ -1446,30 +1450,32 @@ public sealed class MainWindow : Window
         switch (choice)
         {
             case "ssh":
-                // The same window plugins get from ui.dialog, so the file picker and the modes behave alike everywhere.
-                var answers = await new PluginDialog(brushes, new DialogRequest(Loc.T("Połączenie SSH"),
-                [
-                    new("address", DialogFieldType.Text, Loc.T("Adres (sftp://użytkownik@host/folder):"), "sftp://" + Environment.UserName + "@host/home/" + Environment.UserName, Required: true),
-                    new("auth", DialogFieldType.Segmented, Loc.T("Logowanie:"), "key",
-                        Options: [new("key", Loc.T("Klucz prywatny (SSH)")), new("password", Loc.T("Hasło"))],
-                        Help: Loc.T("Klucz: puste pole = klucze hosta z ~/.ssh/config i domyślne z ~/.ssh. Hasło: aplikacja zapyta o nie przy połączeniu i nie zapisze go w pliku.")),
-                    // Empty on purpose: a written keyFile would bypass the host's keys from ~/.ssh/config.
-                    new("keyFile", DialogFieldType.File, Loc.T("Plik klucza prywatnego:"), Placeholder: "~/.ssh/id_ed25519",
-                        VisibleWhen: new Dictionary<string, IReadOnlyList<string>> { ["auth"] = ["key"] }),
-                ])).ShowAsync(this);
-                if (answers is null)
+                // Reuse the main ConnectionDialog so creating a server .c4k file has the same fields, key picker and "Test".
+                var connectionResult = await new ConnectionDialog(brushes, TestConnectionAsync, sftpOnly: true).ShowAsync(this);
+                if (connectionResult is null)
                 {
                     return;
                 }
 
+                var sshConnection = connectionResult.Setting;
+                await PrepareConnectionAsync(sshConnection, connectionResult.Secret);
+                if (sshConnection.Secret is not null)
+                {
+                    await SaveConnectionAsync(sshConnection, connectionResult.Secret);
+                }
+
                 // One file, three views of the server: the path bar switches between its shell, its files and its monitor.
-                var address = answers["address"];
-                var ssh = Item("open", address);
+                var ssh = Item("open", sshConnection.Path);
                 ssh["views"] = new System.Text.Json.Nodes.JsonArray(
                     new System.Text.Json.Nodes.JsonObject { ["title"] = "SSH", ["view"] = FolderViewIds.Terminal },
                     new System.Text.Json.Nodes.JsonObject { ["title"] = "SFTP", ["default"] = true },
                     new System.Text.Json.Nodes.JsonObject { ["title"] = "Monitor", ["view"] = FolderViewIds.Monitor });
-                if (answers.GetValueOrDefault("keyFile") is { Length: > 0 } key)
+                if (sshConnection.UserName is { Length: > 0 } sshUser)
+                {
+                    ssh["user"] = sshUser;
+                }
+
+                if (sshConnection.KeyFile is { Length: > 0 } key)
                 {
                     ssh["keyFile"] = key;
                 }
@@ -1482,7 +1488,7 @@ public sealed class MainWindow : Window
                     ["autoConnect"] = true,
                 };
 
-                newItems.Add((HostOf(address, "ssh"), C4kWriter.Create(ssh)));
+                newItems.Add((HostOf(sshConnection.Path, "ssh"), C4kWriter.Create(ssh)));
                 break;
             case "url":
                 var url = await new InputDialog(brushes, Loc.T("Strona WWW"), Loc.T("Adres strony:"), "https://").ShowAsync(this);
@@ -1785,21 +1791,32 @@ public sealed class MainWindow : Window
         });
     }
 
-    /// <summary>A script next to the .c4k file runs with its interpreter (.ps1 → PowerShell 7); anything else goes through Windows (exe, bat, documents, PATH).</summary>
+    /// <summary>A script next to the .c4k file runs with its interpreter (.ps1 → PowerShell 7, .sh on Unix → sh); anything else goes through the OS shell.</summary>
     private static ProcessStartInfo FolderRunStartInfo(C4kItem item, FolderRun run, string workingDirectory)
     {
         var local = item.Resolve(run.Command);
         var command = File.Exists(local) ? local : run.Command;
-        var info = Path.GetExtension(command).Equals(".ps1", StringComparison.OrdinalIgnoreCase)
-            ? new ProcessStartInfo("pwsh") { ArgumentList = { "-NoLogo", "-File", command } }
-            : new ProcessStartInfo(command);
+        var extension = Path.GetExtension(command);
+        ProcessStartInfo info;
+        if (extension.Equals(".ps1", StringComparison.OrdinalIgnoreCase))
+        {
+            info = new ProcessStartInfo("pwsh") { ArgumentList = { "-NoLogo", "-File", command }, UseShellExecute = !run.Hidden };
+        }
+        else if (!OperatingSystem.IsWindows() && extension.Equals(".sh", StringComparison.OrdinalIgnoreCase) && File.Exists(command))
+        {
+            info = new ProcessStartInfo("/bin/sh") { ArgumentList = { command }, UseShellExecute = false };
+        }
+        else
+        {
+            info = new ProcessStartInfo(command) { UseShellExecute = !run.Hidden };
+        }
+
         foreach (var argument in run.Arguments)
         {
             info.ArgumentList.Add(argument);
         }
 
         info.WorkingDirectory = workingDirectory;
-        info.UseShellExecute = !run.Hidden;
         info.CreateNoWindow = run.Hidden;
         return info;
     }
@@ -1983,7 +2000,10 @@ public sealed class MainWindow : Window
         if (!_allowedUriSchemes.Contains(scheme))
         {
             if (!await new ConfirmDialog(_skins!.Current, Loc.T("Otworzyć link {0}:?", scheme),
-                    Loc.T("Kafelek otwiera „{0}” w programie, który Windows przypisał do „{1}:”. Pozwolić na linki {1}: do końca tej sesji?", uri, scheme), Loc.T("Otwórz")).ShowAsync(this))
+                    OperatingSystem.IsWindows()
+                        ? Loc.T("Kafelek otwiera „{0}” w programie, który Windows przypisał do „{1}:”. Pozwolić na linki {1}: do końca tej sesji?", uri, scheme)
+                        : Loc.T("Kafelek otwiera „{0}” w programie przypisanym do „{1}:”. Pozwolić na linki {1}: do końca tej sesji?", uri, scheme),
+                    Loc.T("Otwórz")).ShowAsync(this))
             {
                 return;
             }
@@ -2222,13 +2242,19 @@ public sealed class MainWindow : Window
         }
     }
 
-    /// <summary>Downloads a catalog plugin (each file checked against the catalog's hash) and installs it disabled, through the usual consent.</summary>
+    /// <summary>Downloads a catalog plugin (each file checked against the catalog's hash) and installs it through the usual consent; never over a newer version.</summary>
     private async Task InstallFromCatalogAsync(string pluginId)
     {
         var host = _host!;
         if (host.PluginCatalog.Find(pluginId) is not { } entry)
         {
             Notify(Loc.T("Wtyczki „{0}” nie ma w katalogu oficjalnych wtyczek.", pluginId), isError: true);
+            return;
+        }
+
+        if (Core.Plugins.PluginCatalogService.DowngradeRefusal(entry.Id, entry.Name, entry.Version, host.DiscoveredPlugins) is { } refusal)
+        {
+            Notify(refusal, isError: true);
             return;
         }
 
@@ -2954,7 +2980,16 @@ public sealed class MainWindow : Window
          .Register(CommandIds.LeftDriveMenu, Loc.T("Menu dysków (lewy)"), _ => ShowDriveMenuAsync(_left))
          .Register(CommandIds.RightDriveMenu, Loc.T("Menu dysków (prawy)"), _ => ShowDriveMenuAsync(_right))
          .Register(CommandIds.OpenNetwork, Loc.T("Sieć (net://)"), () => _ = _active.NavigateAsync(NetworkNeighborhoodVfsPlugin.RootPath))
-         .Register(CommandIds.OpenRegistry, Loc.T("Rejestr (reg://)"), () => _ = _active.NavigateAsync("reg://"))
+         .Register(CommandIds.OpenRegistry, Loc.T("Rejestr (reg://)"), () =>
+         {
+             if (!OperatingSystem.IsWindows())
+             {
+                 Notify(Loc.T("Rejestr Windows jest dostępny tylko w systemie Windows."), isError: true);
+                 return;
+             }
+
+             _ = _active.NavigateAsync("reg://");
+         })
          .Register(CommandIds.AddConnection, Loc.T("Dodaj połączenie sieciowe"), AddConnectionAsync)
          .Register(CommandIds.GoToFrecent, Loc.T("Częste lokalizacje"), GoToFrecentAsync)
          .Register(CommandIds.ToggleSelection, Loc.T("Zaznacz"), ToggleMarkAndAdvance)
@@ -2967,7 +3002,9 @@ public sealed class MainWindow : Window
          .Register(CommandIds.Edit, Loc.T("Edycja"), EditCurrentAsync)
          .Register(CommandIds.Copy, Loc.T("Kopiuj"), _ => TransferAsync(TransferMode.Copy))
          .Register(CommandIds.Move, Loc.T("Przenieś"), _ => TransferAsync(TransferMode.Move))
-         .Register(CommandIds.ContextMenu, Loc.T("Menu kontekstowe Windows dla zaznaczonych plików"), () => ShowContextMenu(_active, null, fromKeyboard: true))
+         .Register(CommandIds.ContextMenu,
+             OperatingSystem.IsWindows() ? Loc.T("Menu kontekstowe Windows dla zaznaczonych plików") : Loc.T("Menu kontekstowe dla zaznaczonych plików"),
+             () => ShowContextMenu(_active, null, fromKeyboard: true))
          .Register(CommandIds.Columns,Loc.T("Kolumny: Git, zdjęcia (EXIF), SHA-256"), () => OpenSettings(Loc.T("kolumna")))
          .Register(CommandIds.Pack,Loc.T("Spakuj do archiwum (ZIP, TAR, TAR.GZ)"), PackAsync)
          .Register(CommandIds.Unpack, Loc.T("Rozpakuj archiwum"), UnpackAsync)
@@ -3016,50 +3053,21 @@ public sealed class MainWindow : Window
     };
 
     /// <summary>Plain navigation (no .c4k item runs); completes when the listing has loaded or failed.</summary>
-    internal Task McpNavigateAsync(FilePanelView panel, string path) => panel.NavigateAsync(path);
+    internal (string Side, PanelTab Tab, Task Loading) McpNavigateAsync(string which, string path)
+    {
+        var panel = McpPanel(which);
+        var tab = panel.ActiveTab;
+        return (panel == _left ? "left" : "right", tab, tab.NavigateAsync(path));
+    }
 
-    /// <summary>Marks exactly <paramref name="names"/> (replacing earlier marks) and moves the cursor.</summary>
-    /// <returns>How many entries are marked, the names not found (once each) and whether the cursor name was found.</returns>
-    internal (int Marked, IReadOnlyList<string> Missing, bool CursorFound) McpSelect(FilePanelView panel, IReadOnlyList<string> names, string? cursor)
+    /// <summary>Replaces marks and optionally moves the cursor on the same tab.</summary>
+    internal (int Marked, int Requested, IReadOnlyList<string> Missing, bool CursorFound) McpSelect(
+        FilePanelView panel, IReadOnlyList<string> names, string? cursor)
     {
         var tab = panel.ActiveTab;
-        var missing = new List<string>();
-        tab.Marked.Clear();
-        foreach (var name in names)
-        {
-            if (FindRow(name) is { } index)
-            {
-                tab.Marked.Add(tab.Entries[index].Path);
-            }
-            else if (!missing.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                missing.Add(name);
-            }
-        }
-
-        var target = tab.Cursor;
-        var cursorFound = true;
-        if (cursor is not null)
-        {
-            if (FindRow(cursor) is { } index)
-            {
-                target = index;
-            }
-            else
-            {
-                cursorFound = false;
-            }
-        }
-
-        tab.MoveCursor(target); // Raises Changed, which repaints the marks too.
-        return (tab.Marked.Count, missing, cursorFound);
-
-        int? FindRow(string name)
-        {
-            var index = tab.Entries.FindIndex(e => e.Kind is not (VfsEntryKind.ParentLink or VfsEntryKind.Action or VfsEntryKind.Service)
-                && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
-            return index >= 0 ? index : null;
-        }
+        var (requested, missing, index) = McpSelection.Apply(tab.Entries, tab.Marked, names, cursor);
+        tab.MoveCursor(index ?? tab.Cursor); // Raises Changed, which repaints the marks too.
+        return (tab.Marked.Count, requested, missing, cursor is null || index.HasValue);
     }
 
     /// <summary><c>files</c>, <c>preview</c> or <c>panel:&lt;id&gt;</c>; false when the mode is unknown or could not open.</summary>
@@ -3543,7 +3551,13 @@ public sealed class MainWindow : Window
         }
 
         var job = new VfsTransferJob(_host!.Router, sources, request.Target, mode, request.Overwrite);
-        RunJob(job, request.Queue ? JobQueueManager.DefaultQueue : null, refreshBoth: true);
+        RunJob(job, request.Queue ? JobQueueManager.DefaultQueue : null, refreshBoth: true, handle =>
+        {
+            if (handle.State == JobState.Completed && job.KeptSources > 0)
+            {
+                Notify(Loc.P(job.KeptSources, "{0} element pozostał w źródle (pominięty, zmieniony lub dodany podczas przenoszenia)|{0} elementy pozostały w źródle (pominięte, zmienione lub dodane podczas przenoszenia)|{0} elementów pozostało w źródle (pominiętych, zmienionych lub dodanych podczas przenoszenia)"));
+            }
+        });
         _active.ActiveTab.Marked.Clear();
     }
 
@@ -4182,7 +4196,10 @@ public sealed class MainWindow : Window
         }
 
         items.Add(new PickerItem(Loc.T("➕ Dodaj połączenie sieciowe…"), Loc.T("SMB, SFTP lub FTP — zostanie zapisane na tej liście"), AddConnectionChoice));
-        items.Add(new PickerItem(Loc.T("Rejestr Windows"), "reg://", "reg://"));
+        if (OperatingSystem.IsWindows())
+        {
+            items.Add(new PickerItem(Loc.T("Rejestr Windows"), "reg://", "reg://"));
+        }
         items.AddRange(_host.PanelPlugins.Select(p => new PickerItem("Panel: " + p.Title, p.Description, CommandIds.PanelPrefix + p.Id)));
 
         var choice = await new PickerDialog(_skins!.Current, Loc.T("Zmień dysk"), items).ShowAsync(this);
@@ -4519,8 +4536,15 @@ public sealed class MainWindow : Window
             Item(CommandIds.NewTab), Item(CommandIds.CloseTab), new Separator(), Item(CommandIds.Exit)]));
         _menu.Items.Add(Group(Loc.T("P_olecenia"), [Item(CommandIds.SearchAsync), Item(CommandIds.GoToFrecent), Item(CommandIds.CalculateDirSizes), Item(CommandIds.Compare),
             Item(CommandIds.OpenTerminal), Item(CommandIds.OpenInVsCode), Item(CommandIds.Refresh), Item(CommandIds.ToggleHidden), new Separator(), Item(CommandIds.AddConnection)]));
-        _menu.Items.Add(Group(Loc.T("Pa_nele"), [Item(CommandIds.LeftDriveMenu), Item(CommandIds.RightDriveMenu), Item(CommandIds.OpenNetwork), Item(CommandIds.OpenRegistry), new Separator(),
-            .. host.PanelPlugins.Select(p => Item(CommandIds.PanelPrefix + p.Id, p.Title))]));
+        var panelItems = new List<object> { Item(CommandIds.LeftDriveMenu), Item(CommandIds.RightDriveMenu), Item(CommandIds.OpenNetwork) };
+        if (OperatingSystem.IsWindows())
+        {
+            panelItems.Add(Item(CommandIds.OpenRegistry));
+        }
+
+        panelItems.Add(new Separator());
+        panelItems.AddRange(host.PanelPlugins.Select(p => Item(CommandIds.PanelPrefix + p.Id, p.Title)));
+        _menu.Items.Add(Group(Loc.T("Pa_nele"), panelItems));
         _menu.Items.Add(pluginMenu);
         _menu.Items.Add(Group(Loc.T("_Konfiguracja"), [Item(CommandIds.Settings), Item(CommandIds.SelectSkin), Item(CommandIds.CommandPalette)]));
         _menu.Items.Add(Group(Loc.T("Pomo_c"), [Item(CommandIds.Help), Item(CommandIds.CheckForUpdates), Item(CommandIds.About)]));
@@ -4578,13 +4602,7 @@ public sealed class MainWindow : Window
         }
 
         var connection = result.Setting;
-        _host!.Settings.Connections.Add(connection);
-        _host.ApplySettings();
-        await _host.SaveSettingsAsync();
-        if (!await PrepareConnectionAsync(connection, result.Secret))
-        {
-            Notify(Loc.T("Zapisano „{0}”, ale serwer odrzucił login — spróbuj ponownie przy otwieraniu.", connection.Name), isError: true);
-        }
+        await SaveConnectionAsync(connection, result.Secret);
 
         // Straight into the new connection, in the active file panel.
         var target = _active.Mode is null ? _active : Other;
@@ -4602,41 +4620,47 @@ public sealed class MainWindow : Window
             return;
         }
 
-        var initial = new ConnectionSetting
-        {
-            Name = uri.Host,
-            Path = path,
-            UserName = RemoteTransferVfsPlugin.UserNameOf(path),
-        };
-        var result = await new ConnectionDialog(_skins!.Current, TestConnectionAsync, initial).ShowAsync(this);
+        var existingIndex = _host!.FindSavedConnectionIndex(path);
+        var initial = existingIndex >= 0
+            ? _host.Settings.Connections[existingIndex]
+            : new ConnectionSetting
+            {
+                Name = uri.Host,
+                Path = path,
+                UserName = RemoteTransferVfsPlugin.UserNameOf(path),
+            };
+        var result = await new ConnectionDialog(_skins!.Current, TestConnectionAsync, initial, isSaved: existingIndex >= 0).ShowAsync(this);
         if (result is null)
         {
             return;
         }
 
         var connection = result.Setting;
-        var realm = RemoteTransferVfsPlugin.RealmFor(connection.Path);
-        var existing = _host!.Settings.Connections.FindIndex(saved =>
-            string.Equals(RemoteTransferVfsPlugin.RealmFor(saved.Path), realm, StringComparison.OrdinalIgnoreCase));
-        if (existing < 0)
-        {
-            _host.Settings.Connections.Add(connection);
-        }
-        else
-        {
-            _host.Settings.Connections[existing] = connection;
-        }
-
-        _host.ApplySettings();
-        await _host.SaveSettingsAsync();
-        if (!await PrepareConnectionAsync(connection, result.Secret))
-        {
-            Notify(Loc.T("Zapisano „{0}”, ale serwer odrzucił login — spróbuj ponownie przy otwieraniu.", connection.Name), isError: true);
-        }
+        await SaveConnectionAsync(connection, result.Secret, existingIndex);
 
         source.CloseMode();
         SetActive(source);
         await source.NavigateAsync(connection.Path);
+    }
+
+    private async Task SaveConnectionAsync(ConnectionSetting connection, string? secret, int preferredIndex = -1)
+    {
+        var existing = preferredIndex >= 0 ? preferredIndex : _host!.FindSavedConnectionIndex(connection.Path);
+        if (existing < 0)
+        {
+            _host!.Settings.Connections.Add(connection);
+        }
+        else
+        {
+            _host!.Settings.Connections[existing] = connection;
+        }
+
+        _host.ApplySettings();
+        await _host.SaveSettingsAsync();
+        if (!await PrepareConnectionAsync(connection, secret))
+        {
+            Notify(Loc.T("Zapisano „{0}”, ale serwer odrzucił login — spróbuj ponownie przy otwieraniu.", connection.Name), isError: true);
+        }
     }
 
     private async Task AddLanHostAsync()
@@ -4925,16 +4949,55 @@ public sealed class MainWindow : Window
         {
             try
             {
-                var info = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, WorkingDirectory = directory ?? string.Empty };
-                info.ArgumentList.Add("/k");
-                info.ArgumentList.Add(command);
+                var info = CommandLineStartInfo(command, directory);
                 using var _ = Process.Start(info);
             }
-            catch (Win32Exception ex)
+            catch (Exception ex) when (ex is Win32Exception or IOException)
             {
                 Dispatcher.UIThread.Post(() => Notify(ex.Message, isError: true));
             }
         });
+    }
+
+    private static ProcessStartInfo CommandLineStartInfo(string command, string? directory)
+    {
+        var workingDir = directory ?? string.Empty;
+        if (OperatingSystem.IsWindows())
+        {
+            var windowsInfo = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, WorkingDirectory = workingDir };
+            windowsInfo.ArgumentList.Add("/k");
+            windowsInfo.ArgumentList.Add(command);
+            return windowsInfo;
+        }
+
+        var shellScript = command + "; printf '\\n[Enter] '; read -r _";
+        (string Terminal, string[] Prefix)[] terminals =
+        [
+            ("gnome-terminal", ["--", "/bin/sh", "-c", shellScript]),
+            ("konsole", ["-e", "/bin/sh", "-c", shellScript]),
+            ("xfce4-terminal", ["-x", "/bin/sh", "-c", shellScript]),
+            ("kitty", ["/bin/sh", "-c", shellScript]),
+            ("alacritty", ["-e", "/bin/sh", "-c", shellScript]),
+            ("xterm", ["-e", "/bin/sh", "-c", shellScript]),
+        ];
+        foreach (var (terminal, args) in terminals)
+        {
+            if (Core.Tools.ExternalToolsService.ResolveExecutable(terminal) is { } resolved)
+            {
+                var info = new ProcessStartInfo(resolved) { UseShellExecute = false, WorkingDirectory = workingDir };
+                foreach (var arg in args)
+                {
+                    info.ArgumentList.Add(arg);
+                }
+
+                return info;
+            }
+        }
+
+        var fallback = new ProcessStartInfo("/bin/sh") { UseShellExecute = false, WorkingDirectory = workingDir };
+        fallback.ArgumentList.Add("-c");
+        fallback.ArgumentList.Add(command);
+        return fallback;
     }
 
     /// <summary>Credentials for SMB shares (WNetAddConnection2) or SFTP/FTP sessions, then retries the listing.</summary>
@@ -4957,7 +5020,13 @@ public sealed class MainWindow : Window
         }
 
         var isSsh = VfsPath.GetScheme(ex.Path) == "sftp";
-        var credential = await new LoginDialog(_skins!.Current, realm, string.IsNullOrEmpty(user) ? null : user, allowKey: isSsh).ShowAsync(this);
+        var savedIndex = VfsPath.GetScheme(ex.Path) is "sftp" or "ftp" ? _host!.FindSavedConnectionIndex(ex.Path) : -1;
+        var currentLogin = VfsPath.GetScheme(ex.Path) is "sftp" or "ftp" ? _host!.Remote.LoginFor(ex.Path) : null;
+        var initialUser = string.IsNullOrEmpty(user)
+            ? (savedIndex >= 0 ? _host!.Settings.Connections[savedIndex].UserName : currentLogin?.UserName)
+            : user;
+        var initialKey = currentLogin?.PrivateKeyFile ?? (savedIndex >= 0 ? _host!.Settings.Connections[savedIndex].KeyFile : null);
+        var credential = await new LoginDialog(_skins!.Current, realm, initialUser, allowKey: isSsh, keyFile: initialKey).ShowAsync(this);
         if (credential is null)
         {
             return;
@@ -4985,10 +5054,18 @@ public sealed class MainWindow : Window
 
             await request.Tab.NavigateAsync(request.Tab.Path);
 
-            // A .c4k "open" asked for this login and it worked: the file remembers the user and the key (never a password).
-            if (VfsPath.GetScheme(ex.Path) is "sftp" or "ftp" && request.Tab is { Error: null, OriginItemFile: { } itemFile })
+            // A .c4k "open" or a saved connection asked for this login and it worked: remember the user and the key (never a plain password here).
+            if (VfsPath.GetScheme(ex.Path) is "sftp" or "ftp" && request.Tab.Error is null)
             {
-                await SaveItemLoginAsync(itemFile, credential.UserName, credential.KeyFile);
+                if (request.Tab.OriginItemFile is { } itemFile)
+                {
+                    await SaveItemLoginAsync(itemFile, credential.UserName, credential.KeyFile);
+                }
+
+                if (savedIndex >= 0)
+                {
+                    await UpdateSavedConnectionLoginAsync(savedIndex, credential);
+                }
             }
         }
         catch (Exception error)
@@ -5036,6 +5113,24 @@ public sealed class MainWindow : Window
         {
             Notify(Loc.T("Nie można zapisać logowania w pliku .c4k: {0}", ex.Message), isError: true);
         }
+    }
+
+    private async Task UpdateSavedConnectionLoginAsync(int index, LoginResult credential)
+    {
+        var saved = _host!.Settings.Connections[index];
+        var nextAuth = credential.KeyFile is not null ? "key" : "password";
+        var updated = new ConnectionSetting
+        {
+            Name = saved.Name,
+            Path = saved.Path,
+            Auth = nextAuth,
+            UserName = credential.UserName,
+            KeyFile = credential.KeyFile,
+            Secret = nextAuth == saved.Auth ? saved.Secret : null,
+        };
+        _host.Settings.Connections[index] = updated;
+        _host.ApplySettings();
+        await _host.SaveSettingsAsync();
     }
 
     /// <summary>The saved Windows-share login whose path contains <paramref name="realm"/> (user + decrypted password).</summary>

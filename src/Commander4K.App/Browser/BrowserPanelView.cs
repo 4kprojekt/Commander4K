@@ -145,7 +145,9 @@ public sealed class BrowserPanelView : DockPanel, IPanelModeView, ITitledModeVie
 
         if (WebView2Host.RuntimeVersion() is null)
         {
-            ShowMessage(Loc.T("Brak środowiska Microsoft Edge WebView2, którego używa wbudowana przeglądarka.\n\nZainstaluj je poleceniem:\n    winget install Microsoft.EdgeWebView2Runtime\nalbo ze strony Microsoftu, a potem otwórz przeglądarkę ponownie."));
+            ShowMessage(OperatingSystem.IsWindows()
+                ? Loc.T("Brak środowiska Microsoft Edge WebView2, którego używa wbudowana przeglądarka.\n\nZainstaluj je poleceniem:\n    winget install Microsoft.EdgeWebView2Runtime\nalbo ze strony Microsoftu, a potem otwórz przeglądarkę ponownie.")
+                : Loc.T("Wbudowana przeglądarka (WebView2) jest dostępna tylko w systemie Windows. Użyj przycisku poniżej, aby otworzyć stronę w przeglądarce systemowej."));
         }
 
         ApplySkin(brushes);
@@ -331,9 +333,11 @@ public sealed class BrowserPanelView : DockPanel, IPanelModeView, ITitledModeVie
     }
 
     private void OnFailed(Exception error) =>
-        ShowMessage(error is WebView2RuntimeNotFoundException
-            ? Loc.T("Brak środowiska Microsoft Edge WebView2. Zainstaluj je: winget install Microsoft.EdgeWebView2Runtime")
-            : Loc.T("Nie udało się uruchomić przeglądarki: ") + error.Message);
+        ShowMessage(!OperatingSystem.IsWindows()
+            ? Loc.T("Wbudowana przeglądarka (WebView2) jest dostępna tylko w systemie Windows. Użyj przycisku poniżej, aby otworzyć stronę w przeglądarce systemowej.")
+            : error is WebView2RuntimeNotFoundException
+                ? Loc.T("Brak środowiska Microsoft Edge WebView2. Zainstaluj je: winget install Microsoft.EdgeWebView2Runtime")
+                : Loc.T("Nie udało się uruchomić przeglądarki: ") + error.Message);
 
     private void ShowMessage(string text)
     {

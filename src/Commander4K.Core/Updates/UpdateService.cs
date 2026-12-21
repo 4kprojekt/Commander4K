@@ -51,37 +51,61 @@ public sealed class UpdateService(HttpClient http)
     private const string ApiBase = "https://api.github.com";
 
     /// <summary>Release asset for this architecture and install kind, e.g. <c>Commander4K-win-arm64.zip</c>.</summary>
-    public static string AssetNameFor(Architecture architecture, InstallKind kind = InstallKind.Portable) =>
-        $"Commander4K-{(architecture == Architecture.Arm64 ? "win-arm64" : "win-x64")}{(kind == InstallKind.Msi ? ".msi" : ".zip")}";
+    public static string AssetNameFor(Architecture architecture, InstallKind kind = InstallKind.Portable)
+    {
+        var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsMacOS() ? "osx" : "win";
+        var arch = architecture == Architecture.Arm64 ? "arm64" : "x64";
+        return $"Commander4K-{os}-{arch}{(kind == InstallKind.Msi ? ".msi" : ".zip")}";
+    }
 
     public static InstallKind DetectInstallKind(string? processPath)
     {
+        var fileName = Path.GetFileName(processPath);
+        var isAppBinary = string.Equals(fileName, "Commander4K.exe", StringComparison.OrdinalIgnoreCase)
+            || (!OperatingSystem.IsWindows() && string.Equals(fileName, "Commander4K", StringComparison.Ordinal));
         if (processPath is null
-            || !string.Equals(Path.GetFileName(processPath), "Commander4K.exe", StringComparison.OrdinalIgnoreCase)
+            || !isAppBinary
             || File.Exists(Path.Combine(Path.GetDirectoryName(processPath)!, "Commander4K.dll")))
         {
             return InstallKind.Development;
         }
 
-        return File.Exists(Path.Combine(Path.GetDirectoryName(processPath)!, MsiMarkerFileName)) ? InstallKind.Msi : InstallKind.Portable;
+        return OperatingSystem.IsWindows() && File.Exists(Path.Combine(Path.GetDirectoryName(processPath)!, MsiMarkerFileName))
+            ? InstallKind.Msi
+            : InstallKind.Portable;
     }
 
     public static bool CanSelfUpdate(string? processPath) => DetectInstallKind(processPath) != InstallKind.Development;
 
-    /// <summary>Extracts <c>Commander4K.exe</c> from a downloaded portable ZIP into <paramref name="stagingDirectory"/>.</summary>
+    /// <summary>Extracts the application binary from a downloaded portable ZIP into <paramref name="stagingDirectory"/>.</summary>
     public static string ExtractExecutable(string zipPath, string stagingDirectory)
     {
         using var archive = System.IO.Compression.ZipFile.OpenRead(zipPath);
-        var entry = archive.Entries.FirstOrDefault(e => string.Equals(e.Name, "Commander4K.exe", StringComparison.OrdinalIgnoreCase))
+        var expectedName = OperatingSystem.IsWindows() ? "Commander4K.exe" : "Commander4K";
+        var entry = archive.Entries.FirstOrDefault(e => string.Equals(e.Name, expectedName, StringComparison.OrdinalIgnoreCase))
+            ?? archive.Entries.FirstOrDefault(e => string.Equals(e.Name, "Commander4K.exe", StringComparison.OrdinalIgnoreCase))
             ?? throw new UpdateException(Loc.T("Archiwum aktualizacji nie zawiera Commander4K.exe."));
-        var target = Path.Combine(stagingDirectory, "Commander4K.new.exe");
+        var target = Path.Combine(stagingDirectory, OperatingSystem.IsWindows() ? "Commander4K.new.exe" : "Commander4K.new");
         entry.ExtractToFile(target, overwrite: true);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(target,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+
         return target;
     }
 
     /// <summary>Starts the downloaded MSI (it upgrades the installed version in place; UAC prompts as needed).</summary>
     public static void StartMsiInstall(string msiPath)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("MSI installation is only supported on Windows.");
+        }
+
         var info = new System.Diagnostics.ProcessStartInfo("msiexec.exe") { UseShellExecute = true };
         info.ArgumentList.Add("/i");
         info.ArgumentList.Add(msiPath);

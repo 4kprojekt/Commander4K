@@ -35,7 +35,7 @@ function Get-MailContext([string] $FilePath) {
     }
     if (-not $options) { return $null }
     $state = Read-MailState $root
-    $local = $mail.Substring($root.TrimEnd('\', '/').Length + 1)
+    $local = $mail.Substring($root.TrimEnd('\', '/').Length + 1).Replace('/', '\')
     $ctx = @{ root = $root; options = $options; dir = $dir; mail = $mail; local = $local; state = $state; server = $null; special = $null; uid = $null; account = (New-MailAccountParam $options $true) }
     if ($state) {
         foreach ($server in $state.folders.Keys) {

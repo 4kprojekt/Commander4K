@@ -85,15 +85,28 @@ public static class McpPathPolicy
 
     private static StringComparison ComparisonFor(string normalized)
     {
+        if (normalized.StartsWith('/'))
+        {
+            return StringComparison.Ordinal;
+        }
+
         var scheme = VfsPath.GetScheme(normalized);
         return scheme is not null && CaseInsensitiveSchemes.Contains(scheme) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     }
 
-    private static char SeparatorFor(string scheme, string normalized) => scheme switch
+    private static char SeparatorFor(string scheme, string normalized)
     {
-        VfsPath.FileScheme or VfsPath.SmbScheme or "reg" => '\\',
-        _ => '/',
-    };
+        if (normalized.StartsWith('/'))
+        {
+            return '/';
+        }
+
+        return scheme switch
+        {
+            VfsPath.FileScheme or VfsPath.SmbScheme or "reg" => '\\',
+            _ => '/',
+        };
+    }
 
     private static (string Scheme, string Container, string Inner)? SplitArchive(string normalized)
     {
@@ -119,12 +132,25 @@ public static class McpPathPolicy
         return scheme switch
         {
             null => null,
-            VfsPath.FileScheme or VfsPath.SmbScheme => NormalizeWindows(path),
+            VfsPath.FileScheme or VfsPath.SmbScheme => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal)
+                ? NormalizePosix(path)
+                : NormalizeWindows(path),
             "reg" => NormalizeRegistry(path),
             "sftp" or "ftp" => NormalizeRemote(scheme, path),
             _ when ArchiveSchemes.Contains(scheme) => NormalizeArchive(scheme, path),
             _ => NormalizeGeneric(scheme, path),
         };
+    }
+
+    private static string? NormalizePosix(string path)
+    {
+        if (!path.StartsWith('/') || path.Contains('\0'))
+        {
+            return null;
+        }
+
+        var segments = Resolve(path.Split('/'));
+        return "/" + string.Join('/', segments);
     }
 
     private static string? NormalizeWindows(string path)
@@ -140,44 +166,47 @@ public static class McpPathPolicy
         }
 
         path = path.Replace('/', '\\');
-        if (path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal)
-            || !Path.IsPathFullyQualified(path))
+        if (path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal))
         {
             return null;
         }
 
         if (path.StartsWith(@"\\", StringComparison.Ordinal))
         {
-            // \\server\share is the root; GetFullPath keeps ".." below it.
+            // \\server\share is the root; keep ".." below it.
             var parts = path[2..].Split('\\');
-            if (parts.Length == 0 || parts[0] is "" or "." or ".." || (parts.Length > 1 && parts[1] is "." or ".."))
+            if (parts.Length < 2 || parts[0] is "" or "." or ".." || parts[1] is "" or "." or "..")
             {
                 return null;
             }
+
+            if (path.AsSpan(2).Contains(':'))
+            {
+                return null;
+            }
+
+            var root = @"\\" + parts[0] + "\\" + parts[1];
+            var rest = Resolve(parts[2..]);
+            return rest.Count == 0 ? root : root + "\\" + string.Join('\\', rest);
         }
 
-        string full;
-        try
-        {
-            full = Path.GetFullPath(path);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\')
         {
             return null;
         }
-
-        // Drive roots keep their separator (C:\); \\server\share has none.
-        var root = Path.GetPathRoot(full) ?? string.Empty;
 
         // NTFS stream syntax (name:stream, folder::$INDEX_ALLOCATION) opens the real file or folder under a name that
         // is not textually inside the protected folders; ':' is never part of a plain Windows name, so refuse it.
-        if (full.AsSpan(root.Length).Contains(':'))
+        if (path.AsSpan(3).Contains(':'))
         {
             return null;
         }
 
-        var trimmed = full.TrimEnd('\\');
-        return trimmed.Length < root.Length ? root : trimmed;
+        var driveRoot = char.ToUpperInvariant(path[0]) + @":\";
+        // Keep the original casing of the drive letter when valid, or normalize segments cleanly.
+        var drivePrefix = path[..3];
+        var resolved = Resolve(path[3..].Split('\\'));
+        return resolved.Count == 0 ? drivePrefix : drivePrefix + string.Join('\\', resolved);
     }
 
     /// <summary><c>reg://HIVE\key\\ValueName</c>: the value name after the double backslash is kept as is.</summary>

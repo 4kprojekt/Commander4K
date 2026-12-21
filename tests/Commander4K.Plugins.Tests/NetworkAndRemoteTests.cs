@@ -165,7 +165,7 @@ public sealed class NetworkAndRemoteTests
             entries.Add(entry);
         }
 
-        Assert.Contains(entries, e => e.Name == "Home SSH" && e.Path == "sftp://user@home.lan/");
+        Assert.Contains(entries, e => e.Name == "Home SSH" && e.Path == "sftp://user@home.lan/" && e.Kind == PluginSdk.VfsEntryKind.Directory);
         Assert.DoesNotContain(entries, e => e.Name == "MikroTik");
     }
 
@@ -601,6 +601,38 @@ public sealed class NetworkAndRemoteTests
     {
         public Task<IReadOnlyList<AdvertisedNetworkService>> BrowseAsync(CancellationToken cancellationToken) =>
             Task.FromResult(services);
+    }
+
+    [Fact]
+    public void Sudo_listing_and_entry_parsing_handle_dirs_files_links_and_hidden_names()
+    {
+        var endpoint = RemoteEndpoint.Parse("sftp://deploy@v8.example.com/etc/nginx");
+        var output = "1\t0\t4096\t1700000000\tsites-enabled\0"
+            + "0\t0\t1234\t1700000100\t.env\0"
+            + "1\t1\t40\t1700000200\tlinkdir\0"
+            + "0\t0\t55\t1700000300\tmy site.conf\0";
+
+        var entries = SudoSshOperations.ParseListing(endpoint, output);
+        Assert.Equal(4, entries.Count);
+
+        Assert.Equal(PluginSdk.VfsEntryKind.Directory, entries[0].Kind);
+        Assert.Equal("sftp://deploy@v8.example.com/etc/nginx/sites-enabled", entries[0].Path);
+
+        Assert.Equal(1234, entries[1].Size);
+        Assert.True(entries[1].Flags.HasFlag(PluginSdk.VfsEntryFlags.Hidden));
+
+        Assert.Equal(PluginSdk.VfsEntryKind.Directory, entries[2].Kind);
+        Assert.True(entries[2].Flags.HasFlag(PluginSdk.VfsEntryFlags.ReparsePoint));
+
+        Assert.Equal("my site.conf", entries[3].Name);
+        Assert.Equal("sftp://deploy@v8.example.com/etc/nginx/my site.conf", entries[3].Path);
+
+        var single = SudoSshOperations.ParseEntry(RemoteEndpoint.Parse("sftp://deploy@v8.example.com/root"), "1\t0\t4096\t1700000000");
+        var rootEntry = Assert.NotNull(single);
+        Assert.Equal("root", rootEntry.Name);
+        Assert.Equal(PluginSdk.VfsEntryKind.Directory, rootEntry.Kind);
+
+        Assert.Equal("'/etc/a'\\''b'", SudoSshOperations.QuoteShell("/etc/a'b"));
     }
 
     private sealed class EmptyServiceBrowser : IAdvertisedServiceBrowser

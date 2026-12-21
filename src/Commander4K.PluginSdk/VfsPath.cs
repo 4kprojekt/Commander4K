@@ -37,6 +37,11 @@ public static class VfsPath
             return SmbScheme;
         }
 
+        if (!OperatingSystem.IsWindows() && path.Length >= 1 && path[0] == '/' && (path.Length == 1 || !IsSeparator(path[1])))
+        {
+            return FileScheme;
+        }
+
         return IsDrivePath(path) ? FileScheme : null;
     }
 

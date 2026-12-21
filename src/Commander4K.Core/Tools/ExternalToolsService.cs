@@ -37,46 +37,94 @@ public sealed class ExternalToolsService(ExternalToolsConfig config)
 
     private readonly ExternalToolsConfig _config = config ?? throw new ArgumentNullException(nameof(config));
 
-    public static ExternalToolsConfig CreateDefaultConfig() => new()
-    {
-        Tools = new(StringComparer.OrdinalIgnoreCase)
+    public static ExternalToolsConfig CreateDefaultConfig() => OperatingSystem.IsWindows()
+        ? new()
         {
-            [EditTool] =
-            [
-                new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["{file}"]),
-                new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["{file}"]),
-                new(@"%ProgramFiles%\Notepad++\notepad++.exe", ["{file}"]),
-                new("notepad.exe", ["{file}"]),
-            ],
-            [DiffTool] =
-            [
-                new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["--diff", "{file}", "{file2}"]),
-                new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["--diff", "{file}", "{file2}"]),
-                new(@"%ProgramFiles%\WinMerge\WinMergeU.exe", ["{file}", "{file2}"]),
-            ],
-            [TerminalTool] =
-            [
-                new("wt.exe", ["-d", "{dir}"]),
-                new("pwsh.exe", ["-NoExit", "-WorkingDirectory", "{dir}"]),
-                new("powershell.exe", ["-NoExit"]),
-            ],
-            // {files} = the ssh arguments (port, key, user, host, remote command).
-            [SshTool] =
-            [
-                new("wt.exe", ["ssh.exe", "{files}"]),
-                new("ssh.exe", ["{files}"]),
-            ],
-            // The folder as the workspace, plus the chosen files opened in it.
-            [VsCodeTool] =
-            [
-                new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["{dir}", "{files}"]),
-                new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["{dir}", "{files}"]),
-                new(@"%LocalAppData%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe", ["{dir}", "{files}"]),
-                new("code", ["{dir}", "{files}"]),
-                new("codium", ["{dir}", "{files}"]),
-            ],
-        },
-    };
+            Tools = new(StringComparer.OrdinalIgnoreCase)
+            {
+                [EditTool] =
+                [
+                    new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["{file}"]),
+                    new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["{file}"]),
+                    new(@"%ProgramFiles%\Notepad++\notepad++.exe", ["{file}"]),
+                    new("notepad.exe", ["{file}"]),
+                ],
+                [DiffTool] =
+                [
+                    new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["--diff", "{file}", "{file2}"]),
+                    new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["--diff", "{file}", "{file2}"]),
+                    new(@"%ProgramFiles%\WinMerge\WinMergeU.exe", ["{file}", "{file2}"]),
+                ],
+                [TerminalTool] =
+                [
+                    new("wt.exe", ["-d", "{dir}"]),
+                    new("pwsh.exe", ["-NoExit", "-WorkingDirectory", "{dir}"]),
+                    new("powershell.exe", ["-NoExit"]),
+                ],
+                // {files} = the ssh arguments (port, key, user, host, remote command).
+                [SshTool] =
+                [
+                    new("wt.exe", ["ssh.exe", "{files}"]),
+                    new("ssh.exe", ["{files}"]),
+                ],
+                // The folder as the workspace, plus the chosen files opened in it.
+                [VsCodeTool] =
+                [
+                    new(@"%LocalAppData%\Programs\Microsoft VS Code\Code.exe", ["{dir}", "{files}"]),
+                    new(@"%ProgramFiles%\Microsoft VS Code\Code.exe", ["{dir}", "{files}"]),
+                    new(@"%LocalAppData%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe", ["{dir}", "{files}"]),
+                    new("code", ["{dir}", "{files}"]),
+                    new("codium", ["{dir}", "{files}"]),
+                ],
+            },
+        }
+        : new()
+        {
+            Tools = new(StringComparer.OrdinalIgnoreCase)
+            {
+                [EditTool] =
+                [
+                    new("code", ["{file}"]),
+                    new("codium", ["{file}"]),
+                    new("kate", ["{file}"]),
+                    new("gedit", ["{file}"]),
+                    new("mousepad", ["{file}"]),
+                    new("xdg-open", ["{file}"]),
+                ],
+                [DiffTool] =
+                [
+                    new("code", ["--diff", "{file}", "{file2}"]),
+                    new("codium", ["--diff", "{file}", "{file2}"]),
+                    new("meld", ["{file}", "{file2}"]),
+                    new("kdiff3", ["{file}", "{file2}"]),
+                ],
+                [TerminalTool] =
+                [
+                    new("gnome-terminal", ["--working-directory={dir}"]),
+                    new("konsole", ["--workdir", "{dir}"]),
+                    new("xfce4-terminal", ["--working-directory={dir}"]),
+                    new("kitty", ["--directory={dir}"]),
+                    new("alacritty", ["--working-directory", "{dir}"]),
+                    new("xterm", []),
+                    new("pwsh", ["-NoExit", "-WorkingDirectory", "{dir}"]),
+                ],
+                [SshTool] =
+                [
+                    new("gnome-terminal", ["--", "ssh", "{files}"]),
+                    new("konsole", ["-e", "ssh", "{files}"]),
+                    new("xfce4-terminal", ["-x", "ssh", "{files}"]),
+                    new("kitty", ["ssh", "{files}"]),
+                    new("alacritty", ["-e", "ssh", "{files}"]),
+                    new("xterm", ["-e", "ssh", "{files}"]),
+                ],
+                [VsCodeTool] =
+                [
+                    new("code", ["{dir}", "{files}"]),
+                    new("codium", ["{dir}", "{files}"]),
+                    new("code-insiders", ["{dir}", "{files}"]),
+                ],
+            },
+        };
 
     public Task<ToolLaunchResult> EditAsync(string file) =>
         LaunchAsync(EditTool, new ToolArguments(File: file, Directory: Path.GetDirectoryName(file)));
@@ -167,7 +215,7 @@ public sealed class ExternalToolsService(ExternalToolsConfig config)
         .Replace("{dir}", arguments.Directory ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Resolves a configured executable to a full path via <c>PATH</c> and <c>PATHEXT</c>.</summary>
-    internal static string? ResolveExecutable(string configured)
+    public static string? ResolveExecutable(string configured)
     {
         var expanded = Environment.ExpandEnvironmentVariables(configured);
         if (Path.IsPathFullyQualified(expanded))
@@ -175,7 +223,7 @@ public sealed class ExternalToolsService(ExternalToolsConfig config)
             return File.Exists(expanded) ? expanded : null;
         }
 
-        var extensions = Path.HasExtension(expanded)
+        var extensions = Path.HasExtension(expanded) || !OperatingSystem.IsWindows()
             ? [string.Empty]
             : (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.CMD;.BAT").Split(';', StringSplitOptions.RemoveEmptyEntries);
 
